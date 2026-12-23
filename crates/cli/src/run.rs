@@ -60,6 +60,12 @@ fn bits(v: &[[f64; 2]]) -> Vec<u64> {
     v.as_flattened().iter().map(|v| v.to_bits()).collect()
 }
 
+/// Workspace and stage of a label: "poses" is ("", 3), "w003/clip-1234" is ("w003", 18).
+fn place(label: &str) -> (&str, usize) {
+    let (scope, stage) = label.rsplit_once('/').unwrap_or(("", label));
+    (scope, STAGES.iter().position(|s| stage.split('-').next() == Some(s)).unwrap_or(0))
+}
+
 impl Runner {
     fn is_done(&self, label: &str, key: u64) -> bool {
         self.state.done.get(label).is_some_and(|d| d.key == key)
@@ -71,15 +77,26 @@ impl Runner {
         let key = stage_key(label, inputs);
         if !self.is_done(label, key) {
             println!("== {label}");
-            self.state.done.remove(label);
+            // Later stages of the same workspace refine files of this one, so they are no longer done
+            // either. Clips only read.
+            let (scope, first) = place(label);
+            self.state.done.retain(|l, _| {
+                let (s, stage) = place(l);
+                s != scope || stage < first || l != label && STAGES[stage] == "clip"
+            });
+            self.save()?;
             let t = Instant::now();
             f(&self.home).with_context(|| format!("stage {label}"))?;
             let seconds = t.elapsed().as_secs_f64();
             println!("== {label}: {seconds:.1} s");
             self.state.done.insert(label.into(), Done { key, seconds });
-            write_json_pretty(&self.dir.join("state.json"), &self.state)?;
+            self.save()?;
         }
         Ok(key)
+    }
+
+    fn save(&self) -> Result<()> {
+        write_json_pretty(&self.dir.join("state.json"), &self.state)
     }
 }
 
@@ -144,19 +161,16 @@ pub fn run(home: &Path, a: RunArgs) -> Result<()> {
         state.footage.display()
     );
     state.footage = source.clone();
-    let from = if a.recalibrate { a.from.filter(|f| f == "inventory" || f == "ingest").or(Some("calibration".into())) } else { a.from };
-    if let Some(first) = from.map(|f| STAGES.iter().position(|s| *s == f).unwrap()) {
-        let stage = |label: &str| {
-            let s = label.rsplit('/').next().unwrap();
-            STAGES.iter().position(|v| s.starts_with(v))
-        };
-        state.done.retain(|label, _| stage(label).is_some_and(|s| s < first));
-        // These two continue where they stopped; asked for again, they start from nothing.
-        let again = |s: &str| STAGES.iter().position(|v| *v == s).unwrap() >= first;
-        if again("masks") {
+    let mut r = Runner { home: home.into(), dir: dir.clone(), state };
+    let again = STAGES.iter().position(|s| a.from.as_deref() == Some(s)).into_iter().chain(a.recalibrate.then(|| place("calibration").1)).min();
+    if let Some(first) = again {
+        r.state.done.retain(|label, _| place(label).1 < first);
+        r.save()?;
+        // Masks and depth continue where they stopped; asked for again, they start from nothing.
+        if first <= place("masks").1 {
             publish::remove(&dir.join("drive/masks"))?;
         }
-        for e in fs::read_dir(&dir)?.filter(|_| again("production")) {
+        for e in fs::read_dir(&dir)?.filter(|_| first <= place("production").1) {
             let window = e?.path();
             if window.file_name().is_some_and(|n| n != "drive") {
                 publish::remove(&window.join("masks"))?;
@@ -177,7 +191,6 @@ pub fn run(home: &Path, a: RunArgs) -> Result<()> {
     Worker::start(home)?;
 
     let start = Instant::now();
-    let mut r = Runner { home: home.into(), dir: dir.clone(), state };
 
     let ws = Space::new(dir.join("drive"));
     let mut key = r.step("inventory", (&files, bounds.map(|w| bits(&[w]))), |_| {
@@ -357,4 +370,43 @@ pub fn status(home: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stage_that_runs_again_takes_the_later_ones_with_it() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("dashsplat-run-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let mut r = Runner { home: dir.clone(), dir: dir.clone(), state: State::default() };
+        let count = std::cell::Cell::new(0);
+        let mut pass = |window: u32| -> Result<()> {
+            let ran = |_: &Path| Ok(count.set(count.get() + 1));
+            let a = r.step("poses", window, ran)?;
+            if window == 1 {
+                let b = r.step("road", a, ran)?;
+                r.step("w000/attach", b, ran)?;
+                r.step("w000/clip-0", b, ran)?;
+            }
+            Ok(())
+        };
+        pass(1)?;
+        pass(1)?;
+        assert_eq!(count.replace(0), 4);
+        // Another part of the drive writes over the poses; back again, road must refine them again.
+        pass(2)?;
+        pass(1)?;
+        assert_eq!(count.get(), 3);
+        publish::remove(&dir)
+    }
+
+    #[test]
+    fn a_crawl_borrows_from_the_next_window() {
+        let w = [[0., 6.], [8., 32.], [32., 40.]];
+        assert_eq!(support(&w, 0), [[0., 6.], [8., 26.]]);
+        assert_eq!(support(&w, 1), [[8., 32.]]);
+        assert_eq!(support(&w, 2), [[32., 40.]]);
+    }
 }
