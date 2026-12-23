@@ -161,3 +161,39 @@ pub fn write_png16(p: &Path, m: &Img<u16>) -> Result<()> {
     let b: Vec<u8> = m.data.iter().flat_map(|v| v.to_be_bytes()).collect();
     write_atomic(p, &png_encode(m.w, m.h, m.c, png::BitDepth::Sixteen, &b)?)
 }
+
+/// Full-range planar 4:2:0 frame, handed to the encoder without a trip through RGB.
+pub struct Yuv420<'a> {
+    pub w: usize,
+    pub h: usize,
+    pub data: &'a [u8],
+}
+
+impl jpeg_encoder::ImageBuffer for Yuv420<'_> {
+    fn get_jpeg_color_type(&self) -> jpeg_encoder::JpegColorType {
+        jpeg_encoder::JpegColorType::Ycbcr
+    }
+    fn width(&self) -> u16 {
+        self.w as u16
+    }
+    fn height(&self) -> u16 {
+        self.h as u16
+    }
+    fn fill_buffers(&self, y: u16, out: &mut [Vec<u8>; 4]) {
+        let (y, cw) = (y as usize, self.w.div_ceil(2));
+        out[0].extend_from_slice(&self.data[y * self.w..(y + 1) * self.w]);
+        for k in 0..2 {
+            let start = self.w * self.h + k * cw * self.h.div_ceil(2) + y / 2 * cw;
+            let row = &self.data[start..start + cw];
+            out[1 + k].extend(row.iter().flat_map(|&v| [v, v]).take(self.w));
+        }
+    }
+}
+
+pub fn encode_jpeg_yuv(m: Yuv420, quality: u8) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(m.w * m.h / 2);
+    let mut e = jpeg_encoder::Encoder::new(&mut out, quality);
+    e.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+    e.encode_image(m)?;
+    Ok(out)
+}

@@ -9,6 +9,8 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 ds-core = { path = "crates/core" }
+ds-ai = { path = "crates/ai" }
+ds-ingest = { path = "crates/ingest" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 nalgebra = "0.35"

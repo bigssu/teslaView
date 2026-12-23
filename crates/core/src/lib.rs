@@ -1,5 +1,7 @@
 //! Shared geometry, file formats and image kernels for every dashsplat stage.
+pub mod car;
 pub mod cv;
+pub mod drive;
 pub mod geom;
 pub mod img;
 pub mod kd;

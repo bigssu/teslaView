@@ -1,0 +1,15 @@
+[package]
+name = "ds-synth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ds-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+half = "2"
+nalgebra.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
