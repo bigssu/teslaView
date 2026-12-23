@@ -26,7 +26,7 @@ right, y down, z forward; pixel centres (0.5, 0.5) (COLMAP). See `ds_core::geom`
 
 | Stage | Function (crate `ds-…`) | Original |
 |---|---|---|
-| calibration | `ds_calib::calibrate(ws)` | calib/, run/calibration.py |
+| calibration | `ds_calib::calibrate(ws, store)`: `store` is the car's rig between drives | calib/, run/calibration.py |
 | poses | `ds_poses::run(ws)` | poses/{tracks,wide,causal,offline} |
 | road | `ds_road::road(ws)` | stages.py `road`, road/{pairs,fit,poses,field} |
 | keyframes | `ds_perceive::keyframes(ws, step)` | depth/keyframes.py, 1.75 m preview, 0.5 m windows |
@@ -40,8 +40,12 @@ right, y down, z forward; pixel centres (0.5, 0.5) (COLMAP). See `ds_core::geom`
 | window: teacher | `ds_livemap::audit(ws)`, `sky(ws)`, `teacher(ws)` | full.py `teacher`, livemap/, ibr/ |
 | window: optimize | `ds_stitch::fit(ws)`: result in `work/run/fit` | parity.py, stitch/ |
 | window: attach | `ds_movers::bake(ws)` | full.py `attach` |
-| merge | `ds_stitch::merge(base, windows, out)` | growing.py `merge` |
-| video | `ds_chase::render(ws, scene, a, b, previous, out, worker)` | clips.py `render`, genfill/clip.py |
+| merge | `ds_stitch::merge(base, windows, out)`: each window with the time it covers | growing.py `merge` |
+| video | `ds_chase::render(ws, scene, a, b, previous, out, worker, tools)` | clips.py `render`, genfill/clip.py |
+
+`crates/cli` runs the stages (`run.rs`), publishes scenes (`publish.rs`), writes the viewer's compact tiles
+(`cache.rs`, from viewer/tools/build-tile-cache.ts) and serves both (`serve.rs`). A drive lives in `drives/<name>`:
+`drive/` (whole drive), `w000/`… (windows), `state.json` (finished stages with the hash of their inputs).
 
 In a window workspace the original's `full/work/run/chunk-0000/<x>` is `work/run/<x>`, and `full/<x>` is `<x>`.
 `worker` is `&mut ds_ai::Worker`: Rust prepares inputs and post-processes, `ai/ops_*.py` only runs the network.
