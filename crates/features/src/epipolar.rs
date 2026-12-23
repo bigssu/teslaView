@@ -88,7 +88,8 @@ pub fn inliers(a: &[[f64; 2]], b: &[[f64; 2]], threshold: f64, iterations: usize
         }
         (best, cost) = (f, s.0);
         let w = (s.1 as f64 / n as f64).powi(8);
-        need = need.min((0.003f64.ln() / (1. - w).max(1e-12).ln()).ceil().max(8.) as usize);
+        // ln_1p keeps a tiny w from rounding to zero, which would end the search.
+        need = need.min((0.003f64.ln() / (-w).ln_1p()).ceil().max(8.) as usize);
     }
     a.iter().zip(b).map(|(p, q)| error(&best, *p, *q) < t2).collect()
 }
@@ -111,7 +112,6 @@ mod tests {
         }
         let keep = inliers(&a, &b, 1., 600);
         let count = |wrong: bool| (0..120).filter(|i| (i % 3 == 0) == wrong && keep[*i]).count();
-        println!("true {} wrong {}", count(false), count(true));
-        assert!(count(false) >= 78 && count(true) <= 4, "true {} wrong {}", count(false), count(true));
+        assert!(count(false) == 80 && count(true) <= 2, "true {} wrong {}", count(false), count(true));
     }
 }
