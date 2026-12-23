@@ -5,9 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ds-ai.workspace = true
 ds-core.workspace = true
 anyhow.workspace = true
-nalgebra.workspace = true
+nalgebra = { workspace = true, features = ["serde-serialize"] }
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
