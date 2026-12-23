@@ -9,7 +9,6 @@ ds-ai.workspace = true
 ds-core.workspace = true
 anyhow.workspace = true
 half = "2"
-nalgebra.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

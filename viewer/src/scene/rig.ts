@@ -72,13 +72,6 @@ export function defaultRig(): RigJson {
 
 export type CamGeom = {
   name: string;
-  /** half angle covered by the image width / height (radians, equidistant model for fisheye) */
-  thH: number;
-  thV: number;
-  /** wide lenses need the angular test; narrow ones use a tan pyramid */
-  wide: boolean;
-  tanH: number;
-  tanV: number;
   /** position in ego frame */
   pos: [number, number, number];
   /** unit axes in ego frame (OpenCV camera axes) */
@@ -99,15 +92,11 @@ export function cameraGeometry(rig: RigJson): CamGeom[] {
     const fx = c.params[0];
     const fy = c.params[1] ?? fx;
     const fish = c.model === "OPENCV_FISHEYE";
+    // half angle covered by the image (radians, equidistant model for fisheye)
     const thH = fish ? c.width / 2 / fx : Math.atan(c.width / 2 / fx);
     const thV = fish ? c.height / 2 / fy : Math.atan(c.height / 2 / fy);
     out.push({
       name,
-      thH,
-      thV,
-      wide: thH > 1.15 || thV > 1.15,
-      tanH: Math.tan(Math.min(thH, 1.5)),
-      tanV: Math.tan(Math.min(thV, 1.5)),
       pos: [M[0][3], M[1][3], M[2][3]],
       right: [M[0][0], M[1][0], M[2][0]],
       down: [M[0][1], M[1][1], M[2][1]],
@@ -118,16 +107,4 @@ export function cameraGeometry(rig: RigJson): CamGeom[] {
     });
   }
   return out;
-}
-
-/** Is a point at camera coordinates (xc right, yc down, zc forward) inside the image? */
-export function inImage(g: CamGeom, xc: number, yc: number, zc: number): boolean {
-  if (!g.wide) {
-    if (zc <= 0.05) return false;
-    return Math.abs(xc) <= g.tanH * zc && Math.abs(yc) <= g.tanV * zc;
-  }
-  const rho = Math.hypot(xc, yc);
-  if (rho < 1e-6) return zc > 0;
-  const th = Math.atan2(rho, zc);
-  return (th * Math.abs(xc)) / rho <= g.thH && (th * Math.abs(yc)) / rho <= g.thV;
 }

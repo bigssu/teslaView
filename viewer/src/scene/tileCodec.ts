@@ -1,4 +1,4 @@
-// Tile decoding shared by the browser worker and the cache builder (no DOM).
+// Tile decoding for the browser worker (no DOM).
 //
 // Input: contract PLY tiles, or the compact ".rsb" cache written by crates/cli/src/cache.rs.
 // Output: Spark ExtSplats arrays (float32 centres relative to the tile origin) plus one RGBA32UI texel of
@@ -199,53 +199,6 @@ export function decodePly(buf: ArrayBuffer, texWidth: number): Decoded {
 
 // ------------------------------------------------------------------ RSB
 const align4 = (n: number) => (n + 3) & ~3;
-
-export function encodeRsb(buf: ArrayBuffer, texWidth = SPLAT_TEX_WIDTH): Uint8Array {
-  const ply = parsePly(buf);
-  const n = ply.count;
-  const bb = bboxOf(ply);
-  const S = [ply.get("scale_0"), ply.get("scale_1"), ply.get("scale_2")];
-  let lnMin = Infinity, lnMax = -Infinity;
-  for (let i = 0; i < n; i++) for (const s of S) { const v = s(i); if (v < lnMin) lnMin = v; if (v > lnMax) lnMax = v; }
-  if (!Number.isFinite(lnMin)) { lnMin = -10; lnMax = 0; }
-  if (lnMax - lnMin < 1e-3) lnMax = lnMin + 1e-3;
-  const t = packTimes(ply, texWidth);
-  const header = { v: 1, count: n, bbox: bb, lnMin, lnMax, base: t.base, quantum: t.quantum, hasTimes: t.hasTimes };
-  const hj = new TextEncoder().encode(JSON.stringify(header));
-  const hlen = align4(hj.length);
-  const oPos = 8 + hlen;
-  const oScale = align4(oPos + n * 6);
-  const oRot = align4(oScale + n * 3);
-  const oRgba = oRot + n * 4;
-  const oTimes = oRgba + n * 4;
-  const total = oTimes + n * 16;
-  const out = new Uint8Array(total);
-  out.set([82, 83, 66, 49], 0); // RSB1
-  new DataView(out.buffer).setUint32(4, hlen, true);
-  out.set(hj, 8);
-  for (let k = hj.length; k < hlen; k++) out[8 + k] = 32;
-  const pos = new Uint16Array(out.buffer, oPos, n * 3);
-  const sc = new Uint8Array(out.buffer, oScale, n * 3);
-  const rot = new Uint32Array(out.buffer, oRot, n);
-  const rgba = new Uint8Array(out.buffer, oRgba, n * 4);
-  const tm = new Uint32Array(out.buffer, oTimes, n * 4);
-  const X = [ply.get("x"), ply.get("y"), ply.get("z")];
-  const R0 = ply.get("rot_0"), R1 = ply.get("rot_1"), R2 = ply.get("rot_2"), R3 = ply.get("rot_3");
-  const OP = ply.get("opacity"), C = [ply.get("f_dc_0"), ply.get("f_dc_1"), ply.get("f_dc_2")];
-  const q = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
-  for (let i = 0; i < n; i++) {
-    for (let k = 0; k < 3; k++) {
-      const span = bb[3 + k] - bb[k];
-      pos[i * 3 + k] = span > 0 ? Math.round(((X[k](i) - bb[k]) / span) * 65535) : 0;
-      sc[i * 3 + k] = Math.round(((S[k](i) - lnMin) / (lnMax - lnMin)) * 255);
-      rgba[i * 4 + k] = q(0.5 + SH_C0 * C[k](i));
-    }
-    rgba[i * 4 + 3] = q(1 / (1 + Math.exp(-OP(i))));
-    rot[i] = encodeQuat(R1(i), R2(i), R3(i), R0(i));
-  }
-  tm.set(t.times.subarray(0, n * 4));
-  return out;
-}
 
 export function isRsb(buf: ArrayBuffer) {
   const b = new Uint8Array(buf, 0, 4);

@@ -1,6 +1,5 @@
-// Streams contract tiles around the car: static tiles by distance from a focus point, transient tiles by the
-// time window t_min..t_max around playback time. Decoding happens in a small worker pool; recently unloaded
-// tiles stay decoded in an LRU so scrubbing back and forth does not refetch.
+// Streams contract tiles around the car, by distance from a focus point. Decoding happens in a small worker pool;
+// recently unloaded tiles stay decoded in an LRU so scrubbing back and forth does not refetch.
 
 import * as THREE from "three";
 import { ExtSplats, SplatMesh } from "@sparkjsdev/spark";
@@ -10,7 +9,6 @@ import { makeTileUniforms, makeTimeModifier, makeTimeTexture, TIME_TEX_WIDTH, ty
 
 export type MapTile = {
   id: string;
-  kind?: "static" | "transient";
   layer?: string;
   file: string;
   count: number;
@@ -18,7 +16,7 @@ export type MapTile = {
   t_min: number;
   t_max: number;
 };
-export type MapJson = { t_end?: number; tiles: MapTile[]; sky?: string | null; environment?: string | null };
+export type MapJson = { t_end?: number; tiles: MapTile[]; sky?: string | null };
 /** optional compact cache written by crates/cli/src/cache.rs */
 export type RsbIndex = { v: number; tiles: Record<string, { file: string; bytes: number; count?: number }> };
 
@@ -39,10 +37,7 @@ export type TileStats = {
   queued: number;
   splatsLoaded: number;
   bytes: number;
-  lastMs: number;
 };
-
-const transient = (t: MapTile) => t.kind === "transient";
 
 export class TileManager {
   readonly group = new THREE.Group();
@@ -57,9 +52,7 @@ export class TileManager {
   private byId = new Map<string, MapTile>();
   /** decoded tiles waiting to be installed, at most one per frame (texture uploads are the hitch) */
   private ready: { t: MapTile; r: TileResult }[] = [];
-  stats: TileStats = { total: 0, loaded: 0, loading: 0, queued: 0, splatsLoaded: 0, bytes: 0, lastMs: 0 };
-  onChange?: () => void;
-  onInstall?: (data: TileResult) => void;
+  stats: TileStats = { total: 0, loaded: 0, loading: 0, queued: 0, splatsLoaded: 0, bytes: 0 };
   /** phones: ground-layer splats under the opaque textured ground are left out at decode, so the budget goes to
    *  the scenery; the filter for a tile, "wait" while the atlas coverage there is still being read (at most 5 s),
    *  or null for none. With a filter, ground tiles load only within groundReach of the focus (farther they are
@@ -69,8 +62,6 @@ export class TileManager {
   private waitingSince = new Map<string, number>();
   /** decoded (possibly filtered) splat counts, for the budget */
   private counts = new Map<string, number>();
-  /** splats left out by the ground filter so far (stats) */
-  filtered = 0;
   /** bumped by resetGround: ground tiles decoded under an older filter are thrown away */
   private groundGen = 0;
   private reqGen = new Map<string, number>();
@@ -94,10 +85,6 @@ export class TileManager {
     }
   }
 
-  get meshes() {
-    return [...this.live.values()].map((l) => l.mesh);
-  }
-
   /** distance from (x, y) to a tile's footprint */
   private dist(t: MapTile, x: number, y: number) {
     const b = t.bbox;
@@ -106,15 +93,7 @@ export class TileManager {
     return Math.hypot(dx, dy);
   }
 
-  /** seconds of drive time to prefetch transient tiles ahead of T (grows with playback speed) */
-  lookahead = 3;
-  /** director looks: a tile's presence (0..1) by drive time, times its fade-in after load */
-  presence?: (t: MapTile) => number;
   private wanted(t: MapTile, x: number, y: number, T: number, radius: number, stitched: boolean) {
-    if (transient(t)) {
-      if (stitched) return false;
-      return T >= t.t_min - this.lookahead && T <= t.t_max + 0.5 && this.dist(t, x, y) < radius;
-    }
     if (!stitched && t.t_min > T + 4) return false; // nothing in it is born yet
     return this.dist(t, x, y) < radius;
   }
@@ -124,7 +103,7 @@ export class TileManager {
     // per-tile fade-in after load
     for (const l of this.live.values()) {
       const f = Math.min(1, (now - l.loadedAt) / 450);
-      l.U.tile.value.z = this.presence ? f * this.presence(l.tile) : f;
+      l.U.tile.value.z = f;
     }
     if (!force && now - this.lastPlan < 200) return;
     this.lastPlan = now;
@@ -132,9 +111,7 @@ export class TileManager {
     // unload
     for (const [id, l] of this.live) {
       const t = l.tile;
-      const keep = transient(t)
-        ? !stitched && T >= t.t_min - 6 && T <= t.t_max + 3 && this.dist(t, x, y) < unloadR
-        : this.dist(t, x, y) < (this.groundFilter && t.layer?.startsWith("ground") ? this.groundReach + 60 : unloadR) && (stitched || t.t_min <= T + 8);
+      const keep = this.dist(t, x, y) < (this.groundFilter && t.layer?.startsWith("ground") ? this.groundReach + 60 : unloadR) && (stitched || t.t_min <= T + 8);
       if (!keep) this.unload(id);
     }
     // budget: drop the farthest static tiles first
@@ -149,14 +126,14 @@ export class TileManager {
         this.unload(l.tile.id);
       }
     }
-    // queue what is wanted, nearest first (transients near in time first)
+    // queue what is wanted, nearest first
     const want: { t: MapTile; p: number }[] = [];
     for (const t of this.map.tiles) {
       if (this.live.has(t.id) || this.inflight.has(t.id) || this.failed.has(t.id) || this.ready.some((q) => q.t === t)) continue;
       if (!this.wanted(t, x, y, T, radius, stitched)) continue;
       const d = this.dist(t, x, y);
       if (this.groundFilter && t.layer?.startsWith("ground") && d > this.groundReach) continue;
-      want.push({ t, p: transient(t) ? d * 0.5 - 30 : d });
+      want.push({ t, p: d });
     }
     want.sort((a, b) => a.p - b.p);
     let budget = this.opts.maxSplats - total;
@@ -228,12 +205,10 @@ export class TileManager {
     }
     const r = msg.result;
     this.inflight.delete(r.id);
-    this.stats.lastMs = r.ms;
     this.stats.bytes += r.bytes;
     const t = this.byId.get(r.id);
     const stale = !!t?.layer?.startsWith("ground") && this.reqGen.get(r.id) !== this.groundGen;
     if (t && !stale) {
-      if (r.count < t.count) this.filtered += t.count - r.count;
       this.counts.set(r.id, r.count);
       this.ready.push({ t, r });
     }
@@ -255,7 +230,7 @@ export class TileManager {
     if (this.live.has(t.id)) return;
     const ext = new ExtSplats({ extArrays: [r.extA, r.extB], numSplats: r.count });
     const tex = makeTimeTexture(r.times, r.count);
-    const U = makeTileUniforms(tex, r.base, r.quantum, transient(t), !!t.layer?.endsWith("-predicted"), !!t.layer && !t.layer.startsWith("ground"));
+    const U = makeTileUniforms(tex, r.base, r.quantum, !!t.layer?.endsWith("-predicted"), !!t.layer && !t.layer.startsWith("ground"));
     const mesh = new SplatMesh({ extSplats: ext, worldModifier: makeTimeModifier(this.G, U), editable: false, raycastable: false });
     mesh.name = t.id;
     mesh.position.set(r.origin[0], r.origin[1], r.origin[2]);
@@ -264,8 +239,6 @@ export class TileManager {
     const l: Live = { tile: t, mesh, ext, tex, U, loadedAt: performance.now(), data: r };
     this.live.set(t.id, l);
     this.updateStats();
-    this.onChange?.();
-    this.onInstall?.(r);
     return l;
   }
 
@@ -298,7 +271,6 @@ export class TileManager {
     }
     for (const id of [...this.counts.keys()]) if (this.byId.get(id)?.layer?.startsWith("ground")) this.counts.delete(id);
     this.ready = this.ready.filter((q) => !q.t.layer?.startsWith("ground"));
-    this.filtered = 0;
     this.groundGen++;
     this.lastPlan = 0;
   }

@@ -83,11 +83,6 @@ export class CameraController {
     return { az: this.az, el: this.el, zoom: this.zoom };
   }
 
-  /** at the default chase pose (no orbit or zoom offset, or nearly back from one) */
-  get atDefaultChase() {
-    return this.mode === "chase" && !this.dragging && Math.abs(this.az) < 0.02 && Math.abs(this.el) < 0.02 && Math.abs(this.zoom - 1) < 0.02;
-  }
-
   /** fixed orbit offset for screenshots and checks (degrees, zoom factor); it does not ease back */
   private hold = false;
   setOrbit(azDeg: number, elDeg: number, zoom: number) {
@@ -241,9 +236,5 @@ export class CameraController {
     cam.near = this.mode === "map" ? Math.max(1, this.mapH * 0.05) : this.mode === "cams" ? 0.05 : 0.3;
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
-  }
-
-  get interacting() {
-    return this.dragging;
   }
 }

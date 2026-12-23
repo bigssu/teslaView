@@ -8,7 +8,6 @@ import type { Turn } from "../render/path";
 import type { ViewMode } from "../render/splatShader";
 import type { CamMode } from "../camera/controller";
 import type { Overlay } from "../render/generative";
-import type { PhotoSwitches } from "../render/photo";
 import { PAINTS } from "../render/car";
 import { icons } from "./icons";
 
@@ -30,7 +29,6 @@ export type HudEvents = {
   colour(c: "natural" | "camera"): void;
   overlay(o: Overlay): void;
   predicted(on: boolean): void;
-  photoLayer(k: keyof PhotoSwitches): void;
   ground(on: boolean): void;
   vehicles(clean: boolean): void;
   endTrip(): void;
@@ -47,6 +45,13 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, html?: 
   if (html !== undefined) e.innerHTML = html;
   return e;
 }
+/** a span of plain text: scene and camera names come from the address or a scene's files, never as HTML */
+function textSpan(text: string, cls = "") {
+  const e = el("span", cls);
+  e.textContent = text;
+  return e;
+}
+
 export function fmtClock(d: Date) {
   let h = d.getHours();
   const ap = h >= 12 ? "pm" : "am";
@@ -229,7 +234,7 @@ export class Hud {
   private renderTitles() {
     const label = this.mode === "live" && /stitch/i.test(this.sceneName) ? "Stitched" : MODE_LABEL[this.mode];
     this.mTitle.textContent = `Drive · ${label}`;
-    this.mSub.innerHTML = `<span class="m-dot"></span><span>${this.sceneName.toUpperCase()}</span>`;
+    this.mSub.replaceChildren(el("span", "m-dot"), textSpan(this.sceneName.toUpperCase()));
   }
 
   private renderMenu() {
@@ -260,16 +265,6 @@ export class Hud {
     if (this.predictedAvailable) seg(section("Predicted"), [["off", "Off"], ["on", "Show"]], this.predicted ? "on" : "off", (v) => this.ev.predicted(v === "on"));
     if (this.vehiclesClean !== null) seg(section("Vehicles"), [["clean", "Clean"], ["scanned", "Scanned"]], this.vehiclesClean ? "clean" : "scanned", (v) => this.ev.vehicles(v === "clean"));
     if (this.ground !== null) seg(section("Ground"), [["atlas", "Textured"], ["splats", "Splats"]], this.ground ? "atlas" : "splats", (v) => this.ev.ground(v === "atlas"));
-    if (this.photo) {
-      const ps = section(`Photo layers · ${this.photo.source}`);
-      const g = el("div", "mn-seg");
-      for (const [k, label] of [["sky", "Sky"], ["backdrop", "Backdrop"], ["cutouts", "Cut-outs"], ["movers", "Movers"]] as [keyof PhotoSwitches, string][]) {
-        const b = el("button", this.photo.on[k] ? "on" : "", label) as HTMLButtonElement;
-        b.onclick = () => this.ev.photoLayer(k);
-        g.append(b);
-      }
-      ps.append(g);
-    }
     seg(section("View"), [["chase", "Follow"], ["map", "Map"], ["cams", "Cameras"], ["free", "Free"]], this.camMode, (v) => this.ev.view(v as CamMode));
     seg(section("Colour"), [["natural", "Natural"], ["camera", "Camera"]], this.colourMode, (v) => this.ev.colour(v as "natural" | "camera"));
     const ps = section("Paint");
@@ -290,7 +285,8 @@ export class Hud {
     const ss = section("Scene");
     const list = el("div", "mn-list");
     for (const s of this.scenes) {
-      const b = el("button", s.url === this.sceneUrl ? "on" : "", `<span>${s.name}</span><span class="mn-meta">${s.hasMap ? (s.splats / 1e6).toFixed(1) + "M" : "no tiles"}</span>`) as HTMLButtonElement;
+      const b = el("button", s.url === this.sceneUrl ? "on" : "") as HTMLButtonElement;
+      b.append(textSpan(s.name), textSpan(s.hasMap ? (s.splats / 1e6).toFixed(1) + "M" : "no tiles", "mn-meta"));
       b.onclick = () => {
         this.menu.classList.remove("open");
         this.ev.scene(s.url);
@@ -310,12 +306,6 @@ export class Hud {
   /** the scene has a textured ground: offer the switch (null: none) */
   setGround(on: boolean | null) {
     this.ground = on;
-    this.renderMenu();
-  }
-  private photo: { source: string; on: PhotoSwitches } | null = null;
-  /** the scene has photographic layers (from itself or borrowed): offer their switches */
-  setPhoto(p: { source: string; on: PhotoSwitches } | null) {
-    this.photo = p && { source: p.source, on: { ...p.on } };
     this.renderMenu();
   }
   private generative = false;
@@ -413,7 +403,7 @@ export class Hud {
     this.mapBtn.classList.toggle("on", m === "map");
     this.camBtn.classList.toggle("on", m === "cams");
     this.camLabel.hidden = m !== "cams" && m !== "free";
-    this.camLabel.innerHTML = m === "cams" ? `<span class="arrow">‹</span><span>${label}</span><span class="arrow">›</span>` : `<span>${label}</span>`;
+    this.camLabel.replaceChildren(...(m === "cams" ? [textSpan("‹", "arrow"), textSpan(label), textSpan("›", "arrow")] : [textSpan(label)]));
     this.renderMenu();
   }
   setStatus(text: string) {

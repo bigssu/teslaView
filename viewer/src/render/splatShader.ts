@@ -20,11 +20,8 @@ export class SplatGlobals {
   readonly T = dyno.dynoFloat(0);
   /** x mode (0 live, 1 stitched, 2 memory), y night 0..1, z memory blend 0..1, w fade seconds */
   readonly params = dyno.dynoVec4(new THREE.Vector4(0, 0, 0, 0.12));
-  /** x haze start, y haze end (metres from the haze centre), z haze strength, w 0..1: haze as fading out (over a
-   *  photographed backdrop) instead of into the haze colour */
+  /** x haze start, y haze end (metres from the haze centre), z haze strength */
   readonly fog = dyno.dynoVec4(new THREE.Vector4(65, 140, 1, 0));
-  /** over photographic layers: x, y fade-out start and end for non-ground splats (trees, poles) */
-  readonly fog2 = dyno.dynoVec4(new THREE.Vector4(65, 140, 0, 0));
   /** xy haze centre (the car, or the camera in free view) */
   readonly hazeCentre = dyno.dynoVec4(new THREE.Vector4(0, 0, 0, 0));
   /** xy streaming focus, z loaded radius, w edge fade width */
@@ -64,11 +61,6 @@ export class SplatGlobals {
   readonly atlasCoverage = dyno.dynoSampler2D(this.atlasCoverageTexture, "atlasCov");
   readonly atlasInfo = dyno.dynoVec4(new THREE.Vector4(0, 0, 1, 0));
   readonly moverInfo = dyno.dynoVec4(new THREE.Vector4(0, 0, 0, 0));
-  /** director looks (?director=, render/director.ts): x 0 none, 1 points, 2 depth, 3 height; y amount 0..1;
-   *  z a point's size (radians per metre of distance); w the ground height under the car */
-  readonly director = dyno.dynoVec4(new THREE.Vector4(0, 0, 3.2e-4, 0));
-  /** the camera's position (director looks) */
-  readonly camPos = dyno.dynoVec4(new THREE.Vector4(0, 0, 0, 0));
 }
 
 export const MAX_MOVER_SHADOWS = 24;
@@ -106,16 +98,16 @@ vec3 rsNight(vec3 rgb, vec3 c, vec4 car, vec4 L, float night) {
 }`;
 
 /** the Natural grade on the CPU, for colours that must match graded splats (the ground apron) */
-export function gradeColour(c: THREE.Color, G: SplatGlobals, photo?: { kFloor: number }) {
+export function gradeColour(c: THREE.Color, G: SplatGlobals) {
   const g = G.grade.value;
-  const g2 = photo ? new THREE.Vector4(G.grade2.value.x * 0.98, 0, G.grade2.value.z, 0) : G.grade2.value;
+  const g2 = G.grade2.value;
   const L = [0.2126, 0.7152, 0.0722];
   const dot = (v: number[]) => v[0] * L[0] + v[1] * L[1] + v[2] * L[2];
   const ss = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
   const src = [c.r, c.g, c.b];
   const mx = Math.max(...src), mn = Math.min(...src);
   const sat = (mx - mn) / Math.max(mx, 1e-3);
-  const k = Math.max(photo?.kFloor ?? 0, (1 - 0.5 * ss(0.1, 0.45, sat)) * (0.55 + 0.45 * ss(0.02, 0.2, dot(src))));
+  const k = (1 - 0.5 * ss(0.1, 0.45, sat)) * (0.55 + 0.45 * ss(0.02, 0.2, dot(src)));
   const gain = [g.x, g.y, g.z].map((v) => 1 + (v - 1) * k);
   const gl = dot(gain);
   const x = src.map((v, i) => (v * gain[i]) / gl);
@@ -139,9 +131,7 @@ export function gradeColour(c: THREE.Color, G: SplatGlobals, photo?: { kFloor: n
 
 /** the Natural grade, hue-safe (GLSL, shared by splats and the sky panorama); mirrored by gradeColour() */
 export const GRADE_GLSL = /* glsl */ `
-// kFloor: the least share of the white balance any colour gets (1 for a photographed sky, whose tint is the
-// camera's cast rather than an object's colour)
-vec3 rsGradeK(vec3 rgb, vec4 GR, vec4 G2, float kFloor) {
+vec3 rsGrade(vec3 rgb, vec4 GR, vec4 G2) {
   const vec3 LUM = vec3(0.2126, 0.7152, 0.0722);
   // partial chromatic adaptation: near-neutral colours (asphalt, concrete, cloud) get most of the white
   // balance, saturated colours and deep shadow much less, so greens stay green and brick, wood and skin keep
@@ -150,7 +140,7 @@ vec3 rsGradeK(vec3 rgb, vec4 GR, vec4 G2, float kFloor) {
   float mn = min(rgb.r, min(rgb.g, rgb.b));
   float sat = (mx - mn) / max(mx, 1e-3);
   float lum = dot(rgb, LUM);
-  float k = max(kFloor, (1.0 - 0.5 * smoothstep(0.1, 0.45, sat)) * mix(0.55, 1.0, smoothstep(0.02, 0.2, lum)));
+  float k = (1.0 - 0.5 * smoothstep(0.1, 0.45, sat)) * mix(0.55, 1.0, smoothstep(0.02, 0.2, lum));
   vec3 gain = mix(vec3(1.0), GR.xyz, k);
   vec3 x = rgb * gain / dot(gain, LUM);
   // magenta guard: the balance may not push green below both red and blue unless it already was
@@ -176,32 +166,11 @@ vec3 rsGradeK(vec3 rgb, vec4 GR, vec4 G2, float kFloor) {
   float sl = mix(1.0, G2.z, smoothstep(0.05, 0.3, l) * (1.0 - smoothstep(0.3, 0.65, sat)));
   x = clamp(mix(vec3(l), x, sl), 0.0, 1.0);
   return mix(rgb, x, GR.w);
-}
-vec3 rsGrade(vec3 rgb, vec4 GR, vec4 G2) { return rsGradeK(rgb, GR, G2, 0.0); }
-// photographs (photo layers): the white balance and saturation only. The black point and S-curve make up for
-// the soft contrast of fused splats; a photograph already has the camera's, and the curve took a sky that is
-// brighter than the road in the photographs down to a storm sky
-// (exposure 0.98: the splat road comes out about 10 % under the photographs' road after its curve; this splits
-// the difference so the sky's brightness and its ratio to the road both stay within a few percent)
-vec3 rsGradePhoto(vec3 rgb, vec4 GR, vec4 G2, float kFloor) { return rsGradeK(rgb, GR, vec4(G2.x * 0.98, 0.0, G2.z, 0.0), kFloor); }`;
-
-/** GLSL: the director looks' colour ramps. Depth: warm white near, the accent blue, deep navy far. Height above
- *  the road: slate, blue at kerb height, pale cyan at a car's roof, warm white in the crowns, amber above */
-export const DIRECTOR_GLSL = /* glsl */ `
-vec3 rsDepthRamp(float t) {
-  vec3 c = mix(vec3(1.0, 0.95, 0.88), vec3(0.32, 0.56, 1.0), smoothstep(0.0, 0.35, t));
-  return mix(c, vec3(0.05, 0.08, 0.2), smoothstep(0.35, 1.0, t));
-}
-vec3 rsHeightRamp(float h) {
-  vec3 c = mix(vec3(0.16, 0.19, 0.26), vec3(0.25, 0.5, 1.0), smoothstep(0.08, 0.6, h));
-  c = mix(c, vec3(0.62, 0.85, 1.0), smoothstep(0.8, 2.5, h));
-  c = mix(c, vec3(1.0, 0.94, 0.82), smoothstep(3.0, 7.0, h));
-  return mix(c, vec3(1.0, 0.62, 0.28), smoothstep(9.0, 16.0, h));
 }`;
 
 export type TileUniforms = {
   timeTex: ReturnType<typeof dyno.dynoUsampler2D>;
-  /** x time base, y quantum (s), z load / presence fade 0..1, w 1 = transient tile */
+  /** x time base, y quantum (s), z load / presence fade 0..1 */
   tile: dyno.DynoVec4<THREE.Vector4, string>;
   /** x 1 = predicted content (never observed), y ghost 0..1 (a mover whose pose is predicted), z 1 = not ground,
    *  w 1 = a mover's own splats (its contact shadow does not darken it) */
@@ -219,10 +188,10 @@ export function makeTimeTexture(times: Uint32Array, count: number) {
   return tex;
 }
 
-export function makeTileUniforms(tex: THREE.DataTexture, base: number, quantum: number, transient: boolean, predicted = false, nonGround = false): TileUniforms {
+export function makeTileUniforms(tex: THREE.DataTexture, base: number, quantum: number, predicted = false, nonGround = false): TileUniforms {
   return {
     timeTex: dyno.dynoUsampler2D(tex, "timeTex"),
-    tile: dyno.dynoVec4(new THREE.Vector4(base, quantum, 0, transient ? 1 : 0), "tileParams") as dyno.DynoVec4<THREE.Vector4, string>,
+    tile: dyno.dynoVec4(new THREE.Vector4(base, quantum, 0, 0), "tileParams") as dyno.DynoVec4<THREE.Vector4, string>,
     obj: dyno.dynoVec4(new THREE.Vector4(predicted ? 1 : 0, 0, nonGround ? 1 : 0, 0), "objParams") as dyno.DynoVec4<THREE.Vector4, string>,
   };
 }
@@ -238,7 +207,6 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
         T: "float",
         params: "vec4",
         fog: "vec4",
-        fog2: "vec4",
         hazeCentre: "vec4",
         loadFocus: "vec4",
         fogColor: "vec3",
@@ -251,8 +219,6 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
         moverInfo: "vec4",
         atlasCov: "sampler2D",
         atlasInfo: "vec4",
-        director: "vec4",
-        camPos: "vec4",
       },
       outTypes: { gsplat: dyno.Gsplat },
       inputs: {
@@ -263,7 +229,6 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
         T: G.T,
         params: G.params,
         fog: G.fog,
-        fog2: G.fog2,
         hazeCentre: G.hazeCentre,
         loadFocus: G.loadFocus,
         fogColor: G.fogColor,
@@ -276,8 +241,6 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
         moverInfo: G.moverInfo,
         atlasCov: G.atlasCoverage,
         atlasInfo: G.atlasInfo,
-        director: G.director,
-        camPos: G.camPos,
       },
       globals: () => [
         dyno.defineGsplat,
@@ -286,7 +249,6 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
         MOVER_SHADOW_GLSL,
         VEHICLE_CULL_GLSL,
         NIGHT_GLSL,
-        DIRECTOR_GLSL,
       ],
       statements: ({ inputs: i, outputs: o }) => {
         const g = o.gsplat;
@@ -306,8 +268,8 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
             float sc = 1.0;
             bool alive = true;
             if (P.x > 0.5 && P.x < 1.5) {
-              // stitched: the final state of the map, static splats only
-              alive = d16 == 65535u && tile.w < 0.5;
+              // stitched: the final state of the map
+              alive = d16 == 65535u;
             } else {
               alive = T >= birth && T < death;
               float fd = min(P.w, 0.3 * (death - birth));
@@ -376,18 +338,10 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
               // (objects.ts) carries it
               if (${i.moverInfo}.x > 0.5 && OB.w < 0.5) rgb *= rsMoverShadow(${i.moverTex}, ${i.contactAo}, ${i.moverInfo}.x, c);
               if (P.y > 0.0) rgb = rsNight(rgb, c, ${i.car}, ${i.lights}, P.y);
-              // distance haze into the sky's horizon colour, or (over photographic layers) fading out to show them
+              // distance haze into the sky's horizon colour
               float hz = smoothstep(F.x, F.y, dH);
               float hk = F.z * hz * (2.0 - hz);
-              rgb = mix(rgb, ${i.fogColor}, hk * (1.0 - F.w));
-              alpha *= 1.0 - hk * F.w;
-              // non-ground splats (trees, poles; anything 2.5 m above the road, as ground tiles carry poles too) hand
-              // over to the photographed backdrop sooner: far ones are blobs where the backdrop has the photograph
-              if ((${i.obj}.z > 0.5 || c.z - ${i.lights}.z > 2.5) && F.w > 0.0) {
-                vec4 F2 = ${i.fog2};
-                float ho = smoothstep(F2.x, F2.y, dH);
-                alpha *= 1.0 - ho * (2.0 - ho) * F.w;
-              }
+              rgb = mix(rgb, ${i.fogColor}, hk);
               // far-field streaks: cap the elongation of distant splats
               vec3 s = ${g}.scales;
               float far = smoothstep(45.0, 100.0, dH);
@@ -399,21 +353,6 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
               }
               float a = ${g}.rgba.a * alpha;
               s *= sc;
-              vec4 DR = ${i.director};
-              if (DR.x > 0.5 && DR.y > 0.0) {
-                float dc = length(c - ${i.camPos}.xyz);
-                if (DR.x < 1.5) {
-                  // points: each splat's centre as an opaque dot a few pixels across, growing back into the splat
-                  // (in log scale, so small and large splats arrive together)
-                  vec3 ps = vec3(max(1e-4, dc * DR.z));
-                  s = exp(mix(log(max(s, vec3(1e-5))), log(ps), DR.y));
-                  a = mix(a, step(0.04, ${g}.rgba.a) * alpha, DR.y);
-                } else {
-                  float lum = dot(rgb, vec3(0.3, 0.59, 0.11));
-                  vec3 ramp = DR.x < 2.5 ? rsDepthRamp(clamp((dc - 4.0) / 110.0, 0.0, 1.0)) : rsHeightRamp(c.z - DR.w);
-                  rgb = mix(rgb, ramp * (0.55 + 0.9 * lum), DR.y);
-                }
-              }
               ${g}.rgba = vec4(rgb, a);
               ${g}.scales = s;
               if (${g}.rgba.a < 0.002) ${g}.flags = ${g}.flags & ~GSPLAT_FLAG_ACTIVE;

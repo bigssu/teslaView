@@ -8,18 +8,17 @@ import { decodePly, decodeRsb, isRsb, type Decoded } from "./tileCodec";
  *  `cell` metres from (x0, y0), nx by ny; op 1 = the atlas is opaque there, z = its mesh height */
 export type GroundFilter = { x0: number; y0: number; cell: number; nx: number; ny: number; op: Uint8Array; z: Float32Array; tol: number };
 export type TileRequest = { id: string; url: string; texWidth: number; filter?: GroundFilter };
-export type TileResult = Decoded & { id: string; bytes: number; ms: number };
+export type TileResult = Decoded & { id: string; bytes: number };
 
 self.onmessage = async (ev: MessageEvent<TileRequest>) => {
   const { id, url, texWidth, filter } = ev.data;
-  const t0 = performance.now();
   try {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     const buf = await res.arrayBuffer();
     const r = isRsb(buf) ? decodeRsb(buf, texWidth) : decodePly(buf, texWidth);
     if (filter) r.count = dropUnderAtlas(r, filter);
-    const out: TileResult = { id, ...r, bytes: buf.byteLength, ms: performance.now() - t0 };
+    const out: TileResult = { id, ...r, bytes: buf.byteLength };
     (self as unknown as Worker).postMessage({ ok: true, result: out }, [r.extA.buffer, r.extB.buffer, r.times.buffer]);
   } catch (e) {
     (self as unknown as Worker).postMessage({ ok: false, id, error: String(e) });

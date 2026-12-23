@@ -1,9 +1,7 @@
 // Background dome: the scene's equirectangular sky panorama when map.json names one (centre column faces east,
 // up is +z), otherwise a procedural dawn-overcast gradient. A panorama is measured when it loads; a dark or
 // blotchy one is blended toward the procedural sky (see panoWeight), and the car's reflections never get
-// darker than the procedural sky. An environment map (map.json "environment": environment.json beside its
-// equirectangular map, pipeline/envmap) replaces both: shown whole and sharp, without the cloud deck, its
-// horizon colour is the haze colour, and the car reflects it. The band at the horizon and everything below it
+// darker than the procedural sky. The band at the horizon and everything below it
 // is exactly the haze colour the splats fade into, so the end of the map has no visible edge. Dithered to
 // avoid banding. Its shader also draws the car's environment (render/environment.ts).
 
@@ -30,18 +28,6 @@ uniform vec4 gradeA;
 uniform vec4 gradeB;
 uniform float panoBlend;
 uniform float envFloor;
-uniform float envMap;
-uniform float mapBias;
-// photographed sky (photo layers): up to four knots' skies blended by weight, in the photo frame (rotated by
-// photoYaw = cos, sin of the frame's yaw back), graded like the splats
-uniform sampler2D photo0;
-uniform sampler2D photo1;
-uniform sampler2D photo2;
-uniform sampler2D photo3;
-uniform vec4 photoW;
-uniform float photoAmt;
-uniform vec2 photoElev;
-uniform vec2 photoYaw;
 // the car's environment only (CarEnvironment): the latest captured frame, projected back onto the directions it
 // shows (vanishing points through the capture camera); directions outside it take its nearest edge, the rear
 // hemisphere is mirrored forward; and a linear output for image-based lighting
@@ -52,9 +38,8 @@ uniform vec2 capCarFwd;
 uniform vec2 capCamFwd;
 uniform float capHalfFov;
 uniform float envLinear;
-// an overcast cloud deck (the footage's sky is broken cloud; the scene's panorama is a smooth gradient): its
-// amount, the camera's position on it (km, so it slides overhead as the car drives) plus a slow drift
-uniform float clouds;
+// an overcast cloud deck (the footage's sky is broken cloud; the scene's panorama is a smooth gradient): the
+// camera's position on it (km, so it slides overhead as the car drives) plus a slow drift
 uniform vec2 cloudPos;
 varying vec3 vDir;
 ${GRADE_GLSL}
@@ -79,12 +64,12 @@ void main() {
     float u = 0.5 - atan(d.y, d.x) / (2.0 * PI);
     float v = 0.5 + asin(clamp(d.z, -1.0, 1.0)) / PI;
     // a soft, mip-blurred read, graded like the splats (same cameras, same cast)
-    vec3 pano = rsGrade(texture2D(map, vec2(u, max(v, 0.505)), mapBias).rgb, gradeA, gradeB);
+    vec3 pano = rsGrade(texture2D(map, vec2(u, max(v, 0.505)), 2.5).rgb, gradeA, gradeB);
     col = mix(proc, pano, panoBlend);
   }
   // the car's environment: never darker than the procedural sky
   col = max(col, proc * envFloor);
-  if (clouds * (1.0 - envMap) > 0.0 && d.z > 0.0) {
+  if (d.z > 0.0) {
     // the deck 1.5 km up, seen through the direction: wide soft masses, darker grey undersides, lighter gaps,
     // thinning towards the horizon where it is seen edge-on through the haze
     vec2 p = cloudPos + d.xy / max(d.z, 0.035) * 1.5;
@@ -92,24 +77,10 @@ void main() {
     float cov = smoothstep(0.32, 0.6, n);
     vec3 under = col * vec3(0.74, 0.79, 0.82);
     vec3 cc = mix(col * 1.04, under, smoothstep(0.45, 0.8, n));
-    col = mix(col, cc, cov * clouds * smoothstep(0.015, 0.16, d.z));
+    col = mix(col, cc, cov * smoothstep(0.015, 0.16, d.z));
   }
   // horizon band: exactly the haze colour up to a few degrees, then blending into the sky
   col = mix(fogColor, col, smoothstep(0.0, band, d.z));
-  if (photoAmt > 0.0) {
-    vec3 dp = vec3(photoYaw.x * d.x - photoYaw.y * d.y, photoYaw.y * d.x + photoYaw.x * d.y, d.z);
-    float e = degrees(atan(dp.z, length(dp.xy)));
-    vec2 uv = vec2(fract(0.5 + atan(dp.y, dp.x) / (2.0 * PI)), clamp((photoElev.y - e) / (photoElev.y - photoElev.x), 0.0, 1.0));
-    vec3 ps = vec3(0.0);
-    if (photoW.x > 0.0) ps += photoW.x * texture2D(photo0, uv).rgb;
-    if (photoW.y > 0.0) ps += photoW.y * texture2D(photo1, uv).rgb;
-    if (photoW.z > 0.0) ps += photoW.z * texture2D(photo2, uv).rgb;
-    if (photoW.w > 0.0) ps += photoW.w * texture2D(photo3, uv).rgb;
-    // the full white balance (its tint is the camera's cast) and about half the chroma: a pale overcast, not teal
-    vec3 pg = rsGradePhoto(ps, gradeA, gradeB, gradeA.w);
-    pg = mix(vec3(dot(pg, vec3(0.2126, 0.7152, 0.0722))), pg, mix(1.0, 0.55, gradeA.w));
-    col = mix(col, pg, photoAmt);
-  }
   if (capAmt > 0.0 && d.z > -0.08) {
     vec3 dd = d;
     float df = dot(dd.xy, capCarFwd);
@@ -149,11 +120,6 @@ export class Sky {
   horizon = new THREE.Color(0.8, 0.82, 0.84);
   /** the procedural sky's horizon */
   static readonly PROC_HORIZON = new THREE.Color(0.8, 0.82, 0.84);
-  /** measured panorama: mean luminance of the upper sky, blotchiness (mean colour deviation across each row),
-   *  and the weight it is shown with (0 = procedural sky only) */
-  panoStats: { lum: number; blotch: number; weight: number } | null = null;
-  /** the scene's environment map, when it has one */
-  environment: { map: string; horizon: [number, number, number] } | null = null;
 
   constructor() {
     this.material = new THREE.ShaderMaterial({
@@ -171,16 +137,6 @@ export class Sky {
         gradeB: { value: new THREE.Vector4(1, 0, 1, 0) },
         panoBlend: { value: 1 },
         envFloor: { value: 0 },
-        envMap: { value: 0 },
-        mapBias: { value: 2.5 },
-        photo0: { value: null },
-        photo1: { value: null },
-        photo2: { value: null },
-        photo3: { value: null },
-        photoW: { value: new THREE.Vector4() },
-        photoAmt: { value: 0 },
-        photoElev: { value: new THREE.Vector2(-9, 64) },
-        photoYaw: { value: new THREE.Vector2(1, 0) },
         cap: { value: null },
         capAmt: { value: 0 },
         capVP: { value: new THREE.Matrix4() },
@@ -188,7 +144,6 @@ export class Sky {
         capCamFwd: { value: new THREE.Vector2(1, 0) },
         capHalfFov: { value: 0.6 },
         envLinear: { value: 0 },
-        clouds: { value: 0 },
         cloudPos: { value: new THREE.Vector2() },
       },
       side: THREE.BackSide,
@@ -201,28 +156,10 @@ export class Sky {
     this.mesh.name = "sky";
   }
 
-  async loadPanorama(url: string | null, envUrl: string | null = null) {
+  async loadPanorama(url: string | null) {
     this.material.uniforms.useMap.value = 0;
     this.material.uniforms.panoBlend.value = 1;
-    this.material.uniforms.envMap.value = 0;
-    this.material.uniforms.mapBias.value = 2.5;
-    this.panoStats = null;
-    this.environment = null;
     this.horizon.copy(Sky.PROC_HORIZON);
-    if (envUrl) {
-      try {
-        const env = (await (await fetch(envUrl)).json()) as { map: string; horizon: [number, number, number] };
-        this.material.uniforms.map.value = await loadMap(new URL(env.map, envUrl).href);
-        this.material.uniforms.useMap.value = 1;
-        this.material.uniforms.envMap.value = 1;
-        this.material.uniforms.mapBias.value = 0;
-        this.horizon.setRGB(env.horizon[0] / 255, env.horizon[1] / 255, env.horizon[2] / 255);
-        this.environment = env;
-        return;
-      } catch (e) {
-        console.warn("environment map failed, using the panorama", e);
-      }
-    }
     if (!url) return;
     try {
       const tex = await loadMap(url);
@@ -240,9 +177,9 @@ export class Sky {
         for (let i = 0; i < px.length; i += 4) { r += px[i]; g += px[i + 1]; b += px[i + 2]; }
         const n = px.length / 4;
         this.horizon.setRGB(r / n / 255, g / n / 255, b / n / 255);
-        this.panoStats = measure(ctx.getImageData(0, 0, 256, 52).data, 256, 52);
-        this.material.uniforms.panoBlend.value = this.panoStats.weight;
-        console.info(`sky.jpg: luminance ${this.panoStats.lum.toFixed(2)}, blotch ${this.panoStats.blotch.toFixed(3)} -> shown at ${(this.panoStats.weight * 100).toFixed(0)} %`);
+        const stats = measure(ctx.getImageData(0, 0, 256, 52).data, 256, 52);
+        this.material.uniforms.panoBlend.value = stats.weight;
+        console.info(`sky.jpg: luminance ${stats.lum.toFixed(2)}, blotch ${stats.blotch.toFixed(3)} -> shown at ${(stats.weight * 100).toFixed(0)} %`);
       }
     } catch (e) {
       console.warn("sky panorama failed, using procedural sky", e);
@@ -264,16 +201,6 @@ export class Sky {
   setGrade(a: THREE.Vector4, b: THREE.Vector4) {
     (this.material.uniforms.gradeA.value as THREE.Vector4).copy(a);
     (this.material.uniforms.gradeB.value as THREE.Vector4).copy(b);
-  }
-
-  /** the photographed sky: textures and weights (from PhotoLayers.sky), its elevation range and amount */
-  setPhoto(tex: (THREE.Texture | null)[], w: THREE.Vector4, amount: number, elev: [number, number], yaw: number) {
-    const u = this.material.uniforms;
-    for (let i = 0; i < 4; i++) u["photo" + i].value = tex[i];
-    (u.photoW.value as THREE.Vector4).copy(w);
-    u.photoAmt.value = amount;
-    (u.photoElev.value as THREE.Vector2).set(elev[0], elev[1]);
-    (u.photoYaw.value as THREE.Vector2).set(Math.cos(-yaw), Math.sin(-yaw));
   }
 
   setNight(v: number) {

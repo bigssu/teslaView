@@ -391,7 +391,6 @@ dependencies = [
  "ds-ai",
  "ds-core",
  "ds-ingest",
- "nalgebra",
  "rayon",
  "serde",
  "serde_json",
@@ -466,7 +465,6 @@ dependencies = [
  "ds-ai",
  "ds-core",
  "half",
- "nalgebra",
  "rayon",
  "serde",
  "serde_json",
@@ -530,10 +528,8 @@ dependencies = [
  "clap",
  "ds-core",
  "half",
- "nalgebra",
  "rayon",
  "serde",
- "serde_json",
 ]
 
 [[package]]

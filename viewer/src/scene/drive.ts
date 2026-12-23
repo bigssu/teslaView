@@ -20,8 +20,6 @@ export type DriveJson = {
   blink_l?: number[];
   blink_r?: number[];
   gear?: number[];
-  lat?: number[];
-  lon?: number[];
 };
 
 export type DriveState = {
@@ -79,8 +77,6 @@ export class Drive {
   readonly blinkL: Float32Array;
   readonly blinkR: Float32Array;
   readonly gear: Float32Array;
-  readonly lat?: Float64Array;
-  readonly lon?: Float64Array;
   /** cumulative arc length in metres */
   readonly s: Float64Array;
   readonly length: number;
@@ -108,10 +104,6 @@ export class Drive {
     this.blinkL = f32(j.blink_l, n);
     this.blinkR = f32(j.blink_r, n);
     this.gear = j.gear ? f32(j.gear, n) : new Float32Array(n).fill(1);
-    if (j.lat && j.lon) {
-      this.lat = f64(j.lat, n);
-      this.lon = f64(j.lon, n);
-    }
     this.s = new Float64Array(n);
     for (let i = 1; i < n; i++) {
       const dx = this.x[i] - this.x[i - 1];
@@ -191,22 +183,10 @@ export class Drive {
     return { x, y, z, yaw, t };
   }
 
-  /** latitude / longitude at arc length (from the drive's GPS columns), or null */
-  latLonAtS(dist: number): [number, number] | null {
-    if (!this.lat || !this.lon) return null;
-    const i = this.indexAtS(dist);
-    return [this.lat[i], this.lon[i]];
-  }
-
   /** roll (left side up positive) at arc length */
   rollAtS(dist: number) {
     const i = this.indexAtS(dist);
     return this.roll[i];
-  }
-
-  /** time at which the drive first reaches arc length dist */
-  timeAtS(dist: number) {
-    return this.atS(dist).t;
   }
 }
 

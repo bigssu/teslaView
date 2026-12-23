@@ -3,42 +3,34 @@ import * as THREE from "three";
 import { SparkRenderer, isMobile } from "@sparkjsdev/spark";
 import { Drive, loadDrive, type DriveState } from "./scene/drive";
 import { cameraGeometry, CAMERA_LABELS, defaultRig, type CamGeom, type RigJson } from "./scene/rig";
-import { TileManager, type MapTile, type MapJson, type RsbIndex } from "./scene/tiles";
+import { TileManager, type MapJson, type RsbIndex } from "./scene/tiles";
 import { ObjectManager, type ObjectsJson } from "./scene/objects";
 import { SplatGlobals, gradeColour, type ViewMode } from "./render/splatShader";
 import { Apron } from "./render/apron";
-import { PathIndex, RoadColour, fromHalf, type WhiteBalance } from "./scene/whiteBalance";
+import type { WhiteBalance } from "./scene/whiteBalance";
 import { Sky } from "./render/sky";
 import { Car } from "./render/car";
 import { PathViz, findTurns } from "./render/path";
 import { Frustums } from "./render/frustums";
 import { Generative, type GeneratedJson, type Overlay } from "./render/generative";
-import { PhotoLayers, type PhotoSwitches } from "./render/photo";
 import { GroundAtlas } from "./render/groundAtlas";
 import { CarEnvironment } from "./render/environment";
 import { VEHICLE_OCCLUSION, VehicleKit } from "./render/vehicles";
-import { applyPath, parsePath, type CamPath } from "./camera/paths";
-import { Director } from "./render/director";
 import { CameraController, type CamMode } from "./camera/controller";
-import { chaseInputs, placeChase } from "./camera/chasePose";
+import { chaseInputs } from "./camera/chasePose";
 import { Hud, type SceneEntry } from "./ui/hud";
 
 const params = new URLSearchParams(location.search);
 const MOBILE = isMobile();
 const DEFAULT_SCENE = "/scenes/dev/";
 const RATES = [0.5, 1, 2, 4];
-/** over the photographed backdrop, non-ground splats fade out between these distances from the car (?objFade=) */
-const OBJ_FADE = (params.get("objFade") ?? "38,72").split(",").map(Number);
-/** optimised scenes' haze: start, end (m), strength, sky horizon band (radians) (?far= for tuning) */
-const FAR_OPT = (params.get("far") ?? "80,240,0.6,0.06").split(",").map(Number);
+/** optimised scenes' haze: start, end (m), strength, sky horizon band (radians) */
+const FAR_OPT = [80, 240, 0.6, 0.06];
 /** the Natural grade, one for the splats and the generated clips alike: the full white balance measured on the
  *  road (dry asphalt is neutral grey; the clip and the splats share the camera's colours, and their asphalt
  *  needs the same gains, 1.16 / 0.94 / 0.94), exposure 1.02, a gentle S-curve (0.28), saturation 1.15 in the
- *  midtones, no black point. ?wbk= (share of the white balance) and ?g2=exposure,contrast,saturation,black */
-const WB_STRENGTH = Number(params.get("wbk") ?? 1);
-const GRADE2 = (params.get("g2") ?? "1.02,0.28,1.15,0").split(",").map(Number);
-/** the procedural cloud deck over the sky (?clouds=0 for the plain sky) */
-const CLOUDS = Number(params.get("clouds") ?? 1);
+ *  midtones, no black point: exposure, contrast, saturation, black */
+const GRADE2 = [1.02, 0.28, 1.15, 0] as const;
 /** leave out ground splats under the opaque textured ground: phones (?groundFilter=1 / 0 to force) */
 const GROUND_FILTER = params.has("groundFilter") ? params.get("groundFilter") === "1" : isMobile();
 
@@ -76,11 +68,7 @@ class App {
   private colourMode: "natural" | "camera" = params.get("colour") === "camera" ? "camera" : "natural";
   private gradeAmt = 1;
   private wb: WhiteBalance | null = null;
-  private roadSampler: RoadColour | null = null;
   private envKey = "";
-  /** where the horizon and the car sit in the frame (fractions of the view), for checking the chase pose */
-  private frameInfo: { horizon: number; carY: number; carW: number; camH: number; pitch: number } | null = null;
-  private sceneKey = "";
   private drive?: Drive;
   private tiles?: TileManager;
   private objects?: ObjectManager;
@@ -90,19 +78,9 @@ class App {
   private groundOn = params.get("ground") !== "0";
   private carDz = 0;
   private groundFilterOn = false;
-  /** director looks for captured shots (?director=; render/director.ts), null on the normal page */
-  private director: Director | null = null;
-  private mapTiles: MapTile[] = [];
-  /** scratch camera at the chase pose (scripted camera paths) */
-  private readonly envCam = new THREE.PerspectiveCamera(50, 1, 0.1, 4000);
-  /** ego car and path ribbon shown (?car=0, ?ribbon=0, capture toggles) */
-  private showCar = params.get("car") !== "0";
-  private showRibbon = params.get("ribbon") !== "0";
-  /** a scripted camera (?campath=, capture shots): a pure function of drive time; null = the interactive camera */
-  camPath: CamPath | null = parsePath(params.get("campath"));
-  /** frame-exact capture (?capture=1, tools/capture.ts): the page only advances when told to; dt is the simulated
-   *  step of the next frame (0 while a frame settles), envRequest re-captures the car's surroundings once */
-  readonly capture = params.get("capture") === "1" ? { dt: 0, envRequest: false, maskAmt: null as number | null } : null;
+  /** ego car and path ribbon shown (?car=0, ?ribbon=0) */
+  private readonly showCar = params.get("car") !== "0";
+  private readonly showRibbon = params.get("ribbon") !== "0";
   /** no mode picked (by ?mode= or the menu): Generative wherever a clip covers T, the splat view elsewhere */
   private modeAuto = !params.has("mode");
   /** clean vehicles (smooth models, the default) or the scanned splat models (?vehicles=scanned, menu) */
@@ -111,20 +89,10 @@ class App {
   /** over a generated clip: vehicle depth, then the splats in front of it (their alpha = how much hides a vehicle) */
   private occRT = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: true, type: THREE.UnsignedByteType });
   private depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false });
-  /** photographic layers (the scene's own, or borrowed: map.json "photo", ?photo=) */
-  private photo?: PhotoLayers;
-  private photoSource = "";
-  private photoOn: PhotoSwitches = { sky: true, backdrop: true, cutouts: true, movers: true };
-  /** eased switch amounts */
-  private photoEase = { sky: 0, backdrop: 0, cutouts: 0, movers: 0 };
-  private photoNow = { sky: 0, backdrop: 0, cutouts: 0, movers: 0 };
-  private photoEnvKey = -1;
   /** distance haze (chase view) and the sky's horizon band. Optimised scenes have real trees and buildings far
    *  out: they fade later and only most of the way into the sky, and the band is slim, so the far field does not
    *  end in a flat grey wall */
   private far = { h0: 50, h1: 140, hs: 1, band: 0.16 };
-  private lastEnvBuild = 0;
-  private envMs = 0;
   private overlay: Overlay = (["auto", "car", "path", "none"].includes(params.get("overlay") ?? "") ? params.get("overlay") : "auto") as Overlay;
   /** no car, shadow or path (for recording reference renders of the chase view) */
   private readonly bare = params.get("bare") === "1";
@@ -153,8 +121,6 @@ class App {
   private lastSceneLoad = 0;
   private dirtyParams = true;
   private brakeGlow = 0;
-  private dts = new Float32Array(1200);
-  private dtIdx = 0;
   sceneList: SceneEntry[] = [];
 
   constructor(private readonly root: HTMLElement) {
@@ -253,10 +219,6 @@ class App {
         this.hud.setGround(this.atlas ? on : null);
         this.dirtyParams = true;
       },
-      photoLayer: (k) => {
-        this.photoOn[k] = !this.photoOn[k];
-        this.hud.setPhoto(this.photo ? { source: this.photoSource, on: this.photoOn } : null);
-      },
       predicted: (on) => {
         if (this.gen) this.gen.predicted = on;
         if (this.atlas) this.atlas.predicted = on;
@@ -307,31 +269,6 @@ class App {
     window.addEventListener("keydown", (e) => this.onKey(e));
     this.applySize();
     (window as unknown as { __rs: unknown }).__rs = this;
-    if (this.capture) {
-      // the capture tool's handle: step to a drive time, ask whether everything for it is in, toggles
-      const cap = this.capture;
-      (window as unknown as { __capture: unknown }).__capture = {
-        step: (T: number, dt: number) => {
-          this.seek(T);
-          cap.dt = dt;
-        },
-        requestEnv: () => (cap.envRequest = true),
-        state: () => this.captureState(),
-        setPath: (p: CamPath | null) => (this.camPath = p),
-        hud: (on: boolean) => (this.hud.root.style.visibility = on ? "visible" : "hidden"),
-        car: (on: boolean) => (this.showCar = on),
-        ribbon: (on: boolean) => (this.showRibbon = on),
-        maskAmt: (v: number | null) => (cap.maskAmt = v),
-        // keyed values: "maskAmt" (the clip's Predicted overlay), "dir" (the director look's amount)
-        set: (k: string, v: number) => {
-          if (k === "maskAmt") cap.maskAmt = v;
-          else if (k === "dir" && this.director) this.director.amount = v;
-        },
-      };
-      this.setPlaying(false);
-      // the transport shows playing (the page is only stepped, not paused)
-      this.hud.setPlaying(true);
-    }
   }
 
   /** a size or resolution change is applied at the start of the next frame, before it renders: resizing the
@@ -435,7 +372,7 @@ class App {
     ]);
     // compact tile cache (crates/cli/src/cache.rs), only worth probing when there are tiles; it also records
     // whether the scene has objects.json, which saves a 404 on scenes without movers
-    const rsb = map?.tiles?.length ? await fetchJson<RsbIndex & { objects?: boolean; generated?: boolean; photo?: boolean; ground?: boolean }>(base + "rsb/index.json") : null;
+    const rsb = map?.tiles?.length ? await fetchJson<RsbIndex & { objects?: boolean; generated?: boolean; ground?: boolean; grade?: WhiteBalance }>(base + "rsb/index.json") : null;
     const [objectsJson, generated] = await Promise.all([
       !rsb || rsb.objects ? fetchJson<ObjectsJson>(base + "objects.json") : null,
       // ?generated=<url of a generated.json> tries a clip on any scene before it is attached (files relative to it)
@@ -464,11 +401,6 @@ class App {
       this.atlas.dispose();
       this.atlas = undefined;
     }
-    if (this.photo) {
-      this.scene.remove(this.photo.group, this.photo.backdrop);
-      this.photo.dispose();
-      this.photo = undefined;
-    }
     if (this.path) this.scene.remove(this.path.ribbon, this.path.chevrons, this.path.route);
     if (this.frustums) this.car.root.remove(this.frustums.group);
 
@@ -483,13 +415,11 @@ class App {
     this.scene.add(this.path.ribbon, this.path.chevrons, this.path.route);
     this.hud.setDrive(drive, turns);
     const at = (p?: string | null) => (p ? new URL(p, new URL(base, location.href)).href : null);
-    await this.sky.loadPanorama(at(map?.sky), at(map?.environment));
+    await this.sky.loadPanorama(at(map?.sky));
     this.envKey = "";
-    // white balance for the Natural grade: from the tile cache, from an earlier visit, or estimated live
-    this.sceneKey = `${base}:${map?.tiles?.reduce((a, t) => a + t.count, 0) ?? 0}`;
-    this.wb = (rsb as (RsbIndex & { grade?: WhiteBalance }) | null)?.grade ?? JSON.parse(localStorage.getItem("rs-wb:" + this.sceneKey) ?? "null");
-    this.roadSampler = this.wb ? null : new RoadColour(new PathIndex(drive.x, drive.y, drive.z));
-    this.G.grade2.value.set(GRADE2[0], GRADE2[1], GRADE2[2], GRADE2[3]);
+    // white balance for the Natural grade, measured with the tile cache
+    this.wb = rsb?.grade ?? null;
+    this.G.grade2.value.set(...GRADE2);
     this.applyWhiteBalance();
     this.groundFilterOn = false;
     if (map && map.tiles?.length) {
@@ -499,8 +429,6 @@ class App {
         cacheBytes: MOBILE ? 80e6 : 450e6,
       }, rsb);
       this.scene.add(this.tiles.group);
-      this.tiles.onInstall = (d) => this.sampleRoad(d);
-      this.mapTiles = map.tiles;
       this.hud.setStatus("");
     } else {
       this.tiles = undefined;
@@ -529,61 +457,14 @@ class App {
       this.scene.add(atlas.group);
     }
     this.hud.setGround(this.atlas ? this.groundOn : null);
-    // director looks (captured shots only)
-    if (this.director) this.scene.remove(this.director.group);
-    this.director = params.get("director") ? new Director(params.get("director")!, drive, params) : null;
-    if (this.director) {
-      const D = this.director;
-      this.scene.add(D.group);
-      if (this.tiles && D.has("tiles")) this.tiles.presence = (t) => D.tilePresence(t, this.T);
-      if (this.atlas && D.has("atlas")) this.atlas.presence = (b) => D.atlasPresence(b, this.T);
-      const ps = Number(params.get("dpoint") ?? 0);
-      if (ps > 0) this.G.director.value.z = ps;
-    }
     const predicted = params.get("predicted") === "1";
     if (this.atlas) this.atlas.predicted = predicted;
     this.hud.setPredicted(predicted, !!this.gen?.count || !!this.atlas?.hasProvenance);
-    // photographic layers: ?photo= (a scene name, a URL of an ibr.json, or off), else map.json "photo", else the
-    // scene's own ibr.json
-    const pp = params.get("photo");
-    const mapPhoto = (map as (MapJson & { photo?: string }) | null)?.photo;
-    const ref = (v: string) => (/\.json$|\//.test(v) ? new URL(v, new URL(base, location.href)).href : `/scenes/${v}/ibr.json`);
-    const photoUrl = pp ? (/^(off|none|0)$/i.test(pp) ? null : ref(pp)) : mapPhoto ? ref(mapPhoto) : !rsb || rsb.photo !== false ? base + "ibr.json" : null;
-    let photo = photoUrl ? await PhotoLayers.load(photoUrl, drive, base + "drive.json", this.G) : null;
     // a full scene has buildings and trees, a preview only the road
     const optimised = !!map?.tiles?.some((t) => t.layer !== "ground");
     this.far = optimised ? { h0: FAR_OPT[0], h1: FAR_OPT[1], hs: FAR_OPT[2], band: FAR_OPT[3] } : { h0: 50, h1: 140, hs: 1, band: 0.16 };
     this.ctl.reach = optimised ? { radius: this.far.h1 + 20, ahead: 35 } : { radius: 172, ahead: 25 };
     this.sky.material.uniforms.band.value = this.far.band;
-    if (token !== this.lastSceneLoad) {
-      photo?.dispose();
-      return;
-    }
-    if (photo) {
-      this.photo = photo;
-      this.scene.add(photo.group, photo.backdrop);
-      const own = new URL(photo.base).pathname === new URL(base, location.href).pathname;
-      this.photoSource = new URL(photo.base).pathname.replace(/^\/scenes\/|\/$/g, "") + (photo.auto ? " (auto)" : "");
-      // the scene's own layers: all of them. Borrowed ones (the display is now one coherent splat scene): all off,
-      // with the switches in the menu; ?layers=sky,backdrop,cutouts,movers is the former photo composition. The
-      // photographed sky alone stays off too: across 93-140 s it carries ghost pole tops and a dark seam
-      const ls = params.get("layers");
-      const list = ls ? (ls === "all" ? ["sky", "backdrop", "cutouts", "movers"] : ls.split(",")) : own ? ["sky", "backdrop", "cutouts", "movers"] : [];
-      for (const k of Object.keys(this.photoOn) as (keyof PhotoSwitches)[]) this.photoOn[k] = list.includes(k);
-      for (const k of Object.keys(this.photoEase) as (keyof PhotoSwitches)[]) this.photoEase[k] = this.photoOn[k] ? 1 : 0;
-      // ?cutouts=5,6,7 (or all): static kinds drawn; borrowed layers default to poles, lights and signs
-      const kinds = params.get("cutouts") ?? (own ? null : "5,6,7");
-      if (kinds && kinds !== "all") photo.kinds = new Set(kinds.split(",").map(Number).filter((x) => Number.isFinite(x)));
-      const ids = params.get("cutoutIds");
-      if (ids) photo.ids = new Set(ids.split(",").map(Number));
-      // borrowed cut-outs go through the sanity checks (?sanity=0 to see them all)
-      photo.sanity = !own && params.get("sanity") !== "0";
-      if (params.get("audit") === "photo") {
-        const ks = kinds && kinds !== "all" ? kinds.split(",").map(Number) : null;
-        photo.audit(ks).then((a) => (document.body.dataset.photoAudit = JSON.stringify(a)));
-      }
-    }
-    this.hud.setPhoto(this.photo ? { source: this.photoSource, on: this.photoOn } : null);
     this.hud.setGenerative(!!this.gen?.count);
     if (this.mode === "generative" && !this.gen?.count) this.setMode("live");
     // default start: the car moves off
@@ -607,49 +488,24 @@ class App {
 
   private applyWhiteBalance() {
     const g = this.wb?.gains ?? [1, 1, 1];
-    const k = WB_STRENGTH;
-    this.G.grade.value.set(1 + (g[0] - 1) * k, 1 + (g[1] - 1) * k, 1 + (g[2] - 1) * k, this.gradeAmt);
+    this.G.grade.value.set(g[0], g[1], g[2], this.gradeAmt);
     this.dirtyParams = true;
     this.rebuildEnvironment();
-  }
-
-  /** feed splats from newly loaded tiles near the driven path into the road-colour estimate */
-  private sampleRoad(d: { count: number; origin: [number, number, number]; extA: Uint32Array; extB: Uint32Array }) {
-    const s = this.roadSampler;
-    if (!s) return;
-    const fa = new Float32Array(d.extA.buffer);
-    const step = Math.max(1, Math.floor(d.count / 30000));
-    for (let i = 0; i < d.count; i += step) {
-      const i4 = i * 4;
-      const b0 = d.extB[i4], b1 = d.extB[i4 + 1];
-      s.add(fromHalf(b0 & 65535), fromHalf(b0 >>> 16), fromHalf(b1 & 65535), fromHalf(d.extA[i4 + 3] & 65535), fa[i4] + d.origin[0], fa[i4 + 1] + d.origin[1], fa[i4 + 2] + d.origin[2]);
-    }
-    if (s.count > 60000) {
-      const wb = s.result();
-      if (wb) {
-        this.wb = wb;
-        this.roadSampler = null;
-        localStorage.setItem("rs-wb:" + this.sceneKey, JSON.stringify(wb));
-        this.applyWhiteBalance();
-      }
-    }
   }
 
   /** PMREM of the sky over a road-coloured ground, for the car's reflections and ambient light */
   private rebuildEnvironment() {
     const road = this.roadColour();
-    const key = `${this.photoEnvKey}:${this.sky.material.uniforms.useMap.value}:${this.sky.panoWeight.toFixed(2)}:${road.getHexString()}:${this.sky.horizon.getHexString()}:${this.gradeAmt}`;
+    const key = `${this.sky.material.uniforms.useMap.value}:${this.sky.panoWeight.toFixed(2)}:${road.getHexString()}:${this.sky.horizon.getHexString()}:${this.gradeAmt}`;
     if (key === this.envKey) return;
     this.envKey = key;
     this.sky.setGrade(this.G.grade.value, this.G.grade2.value);
     this.sky.setFog(this.sky.dayHorizon((c) => gradeColour(c, this.G)));
     this.scene.environment = this.env.build(road, ...this.envParams());
-    this.envMs = this.env.ms;
   }
-  /** reflections show at most half a fused panorama and never get darker than the procedural sky (a photographed
-   *  sky lights the car with a lower floor) */
+  /** reflections show at most half a fused panorama and never get darker than the procedural sky */
   private envParams(): [number, number] {
-    return [this.sky.panoWeight * 0.5, 0.95 - 0.4 * this.sky.material.uniforms.photoAmt.value];
+    return [this.sky.panoWeight * 0.5, 0.95];
   }
 
   private planTiles(force = false) {
@@ -662,13 +518,8 @@ class App {
     let prev = performance.now();
     this.renderer.setAnimationLoop(() => {
       const now = performance.now();
-      let dt = Math.min(0.1, (now - prev) / 1000);
+      const dt = Math.min(0.1, (now - prev) / 1000);
       prev = now;
-      // capture: eases and smoothing advance by exactly one output frame per step, nothing while it settles
-      if (this.capture) {
-        dt = this.capture.dt;
-        this.capture.dt = 0;
-      }
       this.frame(dt, now);
     });
   }
@@ -704,68 +555,23 @@ class App {
     // the chase pose is a function of drive time alone (smoothed heading, height and speed; see chasePose.ts)
     this.ctl.update(dt, st, this.rigCams, this.root.clientWidth / Math.max(1, this.root.clientHeight), chaseInputs(drive, this.T, st));
     const cam = this.ctl.camera;
-    // a scripted camera path overrides the interactive one (and says where to stream)
-    const pathFocus = this.camPath && this.ctl.mode === "chase" ? applyPath(this.camPath, cam, this.T, chaseInputs(drive, this.T, st), this.root.clientWidth / Math.max(1, this.root.clientHeight)) : null;
-    if (pathFocus) {
-      cam.near = pathFocus.mapFog ? 1 : 0.1;
-      cam.updateProjectionMatrix();
-      cam.updateMatrixWorld();
-    }
-    this.frameInfo = framing(cam, st);
     this.sky.follow(cam);
     this.sky.setNight(this.night);
     // the cloud deck: over the camera's position (km), drifting slowly from the south-west
-    this.sky.material.uniforms.clouds.value = CLOUDS;
     (this.sky.material.uniforms.cloudPos.value as THREE.Vector2).set(cam.position.x / 1000 + this.T * 0.004, cam.position.y / 1000 + this.T * 0.003);
 
-    // photographic layers: inside their interval, by day, not in Memory mode; sky and backdrop in every view but
-    // the map's backdrop, cut-outs and movers only near the default chase pose (gone past 30 deg of orbit or 15 deg
-    // of extra height)
-    const ph = this.photo;
-    const P = this.photoNow;
-    if (ph) {
-      const sm = (x: number) => { const p = Math.min(1, Math.max(0, x)); return p * p * (3 - 2 * p); };
-      const k = 1 - Math.exp(-dt / 0.15);
-      for (const key of Object.keys(this.photoEase) as (keyof PhotoSwitches)[]) {
-        const e = this.photoEase[key] + ((this.photoOn[key] ? 1 : 0) - this.photoEase[key]) * k;
-        this.photoEase[key] = Math.abs(e - (this.photoOn[key] ? 1 : 0)) < 0.002 ? (this.photoOn[key] ? 1 : 0) : e;
-      }
-      const base = ph.amountAt(this.T) * (1 - this.night) * (1 - this.memBlend);
-      const o = this.ctl.orbit;
-      const cardView = this.ctl.mode === "chase" ? (1 - sm((Math.abs(o.az) * 180 / Math.PI - 18) / 12)) * (1 - sm((o.el * 180 / Math.PI - 7) / 8)) : 0;
-      P.sky = base * this.photoEase.sky;
-      P.backdrop = base * this.photoEase.backdrop * (this.ctl.mode === "map" ? 0 : 1);
-      P.cutouts = base * this.photoEase.cutouts * cardView;
-      P.movers = base * this.photoEase.movers * cardView;
-      ph.update(this.renderer, this.T, this.playing ? this.rate : 0, cam, drive, P);
-      this.sky.setPhoto(ph.sky.tex, ph.sky.w, ph.sky.ready ? P.sky : 0, ph.elevSky, ph.sky.yaw);
-    } else {
-      P.sky = P.backdrop = P.cutouts = P.movers = 0;
-      this.sky.setPhoto([null, null, null, null], new THREE.Vector4(), 0, [-9, 64], 0);
-    }
-    // the car's reflections follow the photographed sky (rebuilt when its leading knot has moved a dozen on, at
-    // most every 4 s: a rebuild costs about 14 ms)
-    const pk = ph && P.sky > 0.5 && ph.sky.ready ? ph.skyKey : -1;
-    if (pk !== this.photoEnvKey && ((pk === -1) !== (this.photoEnvKey === -1) || now - this.lastEnvBuild > 4000)) {
-      this.photoEnvKey = pk;
-      this.lastEnvBuild = now;
-      this.rebuildEnvironment();
-    }
-
-    // fog colour: sky horizon by day (graded like the splats when it comes from a panorama, or the photographed
-    // sky's horizon), near-black blue by night (display space)
+    // fog colour: sky horizon by day (graded like the splats when it comes from a panorama), near-black
+    // blue by night (display space)
     this.sky.setGrade(this.G.grade.value, this.G.grade2.value);
     const day = this.sky.dayHorizon((c) => gradeColour(c, this.G));
-    if (ph && P.sky > 0 && ph.sky.ready) day.lerp(gradeColour(ph.sky.horizon.clone(), this.G, { kFloor: this.G.grade.value.w }), P.sky);
     this.fogColor.setRGB(
       day.r + (0.035 - day.r) * this.night,
       day.g + (0.045 - day.g) * this.night,
       day.b + (0.065 - day.b) * this.night,
     );
-    if (this.director) this.fogColor.lerp(this.director.dark, this.director.darkness);
     this.renderer.setClearColor(this.fogColor);
     this.sky.setFog(this.fogColor);
-    const focus = pathFocus ?? this.ctl.focus(st);
+    const focus = this.ctl.focus(st);
     const mapFog = focus.mapFog;
     const G = this.G;
     G.T.value = this.T;
@@ -787,17 +593,8 @@ class App {
     const hx = mapFog ? focus.x : free ? cam.position.x : st.x;
     const hy = mapFog ? focus.y : free ? cam.position.y : st.y;
     const F = this.far;
-    let [h0, h1, hs] = mapFog ? [focus.radius * 0.55, focus.radius * 0.95, 0.75] : free ? [F.h0 + 30, F.h1 + 35, F.hs] : this.ctl.mode === "cams" ? [F.h0 + 15, F.h1 + 10, F.hs] : [F.h0, F.h1, F.hs];
-    // over photographic sky and backdrop the splats fade out (showing the photographs) instead of hazing grey
-    const hazeOut = mapFog ? 0 : Math.max(P.sky, P.backdrop);
-    if (hazeOut > 0) {
-      h0 += (60 - h0) * hazeOut;
-      h1 += (118 - h1) * hazeOut;
-    }
-    G.fog.value.set(h0, h1, hs, hazeOut);
-    // only over the photographed backdrop: trees and poles hand over to it from 38 to 72 m
-    G.fog2.value.set(OBJ_FADE[0], OBJ_FADE[1], 0, 0);
-    if (P.backdrop <= 0) G.fog2.value.set(1e4, 1e4 + 1, 0, 0);
+    const [h0, h1, hs] = mapFog ? [focus.radius * 0.55, focus.radius * 0.95, 0.75] : free ? [F.h0 + 30, F.h1 + 35, F.hs] : this.ctl.mode === "cams" ? [F.h0 + 15, F.h1 + 10, F.hs] : [F.h0, F.h1, F.hs];
+    G.fog.value.set(h0, h1, hs, 0);
     G.hazeCentre.value.set(hx, hy, 0, 0);
     G.loadFocus.value.set(focus.x, focus.y, focus.radius, mapFog ? focus.radius * 0.25 : 12);
     G.fogColor.value.set(this.fogColor.r, this.fogColor.g, this.fogColor.b);
@@ -821,34 +618,13 @@ class App {
       this.tiles.resetGround();
     }
     if (this.tiles) {
-      this.tiles.lookahead = 2.5 + 2 * (this.playing ? this.rate : 0);
       this.tiles.update(focus.x, focus.y, this.T, focus.radius, this.mode === "stitched", now);
       this.tiles.tick(this.renderer);
     }
-    if (this.objects) {
-      this.objects.night = this.night;
-      this.objects.fixedDt = this.capture ? dt : null;
-    }
+    if (this.objects) this.objects.night = this.night;
     this.objects?.update(this.T, focus.x, focus.y, focus.radius, this.mode === "stitched", now);
     // the textured ground streams around the same focus; Memory mode shows the splat ground's age colours
-    const D = this.director;
-    if (D) {
-      // director looks: the splat shader's look, what is hidden, the overlays
-      this.G.director.value.set(D.splatLook, D.amount, this.G.director.value.z, st.z);
-      this.G.camPos.value.set(cam.position.x, cam.position.y, cam.position.z, 0);
-      if (this.tiles) this.tiles.group.visible = !D.has("atlas");
-      if (this.objects) {
-        this.objects.group.visible = this.objects.group.visible && !D.has("atlas");
-        this.objects.vehicles.visible = !D.has("atlas") || D.has("tracks");
-      }
-      this.apron.mesh.visible = !D.has("atlas");
-      if (this.atlas && D.has("atlasmask")) {
-        this.atlas.predicted = true;
-        this.atlas.provOverride = D.amount;
-      }
-      D.update(this.T, cam, this.renderer.getDrawingBufferSize(new THREE.Vector2()), this.mapTiles, D.has("tracks") && this.objects ? this.objects.tracks(this.T) : null);
-    }
-    this.atlas?.update(this.renderer, focus.x, focus.y, cam.position, this.groundOn && this.memBlend < 0.5 && !D?.hidesAtlas, now);
+    this.atlas?.update(this.renderer, focus.x, focus.y, cam.position, this.groundOn && this.memBlend < 0.5, now);
     // Spark regenerates on camera motion by itself; time, shading or fades need an explicit nudge
     if (this.tiles && (this.T !== this.lastT || this.dirtyParams || this.night % 1 !== 0 || this.memBlend % 1 !== 0 || this.tiles.stats.loaded > 0)) this.tiles.touch();
     this.lastT = this.T;
@@ -892,20 +668,7 @@ class App {
     // the clip shows at the chase pose; orbiting away fades it with the angle (gone by about 2.3 degrees)
     const o = this.ctl.orbit;
     const dev = Math.max(Math.abs(o.az), Math.abs(o.el), Math.abs(o.zoom - 1) * 0.5);
-    let align = this.ctl.mode === "chase" ? 1 - THREE.MathUtils.smoothstep(dev, 0.004, 0.04) : 0;
-    if (pathFocus) {
-      // a scripted camera: the same fade, from its angle and distance off the chase pose (a crane dissolves the
-      // clip into the splats as it lifts off)
-      const ec = this.envCam;
-      placeChase(ec, chaseInputs(drive, this.T, st), aspect);
-      const d0 = Math.max(1, ec.position.distanceTo(new THREE.Vector3(st.x, st.y, st.z)));
-      const pdev = Math.max(ec.quaternion.angleTo(cam.quaternion), (cam.position.distanceTo(ec.position) / d0) * 0.5, Math.abs(cam.fov - ec.fov) / 50);
-      align = this.ctl.mode === "chase" ? 1 - THREE.MathUtils.smoothstep(pdev, 0.004, 0.04) : 0;
-    }
-    if (this.gen && this.capture) {
-      this.gen.timeFade = true;
-      this.gen.maskOverride = this.capture.maskAmt;
-    }
+    const align = this.ctl.mode === "chase" ? 1 - THREE.MathUtils.smoothstep(dev, 0.004, 0.04) : 0;
     const genFade = this.gen?.update(dt, this.T, this.playing && !this.hud.scrubbing, this.rate, this.mode === "generative" && this.ctl.mode === "chase" && this.nightTarget < 0.5, align, cam.fov) ?? 0;
     this.gen?.setGrade(this.G.grade.value, this.G.grade2.value);
     if (this.gen && genFade > 0) this.renderGenerative(this.gen, cam, genFade, aspect);
@@ -914,30 +677,14 @@ class App {
     // is rebuilt from it two frames later (reading the capture right away stalls on the frame still drawing)
     if (this.envPending > 0 && --this.envPending === 0) {
       this.scene.environment = this.env.build(this.roadColour(), ...this.envParams());
-      this.envMs += (this.env.ms - this.envMs) * 0.2;
     }
-    if (this.capture ? this.capture.envRequest : this.ctl.mode === "chase" && !this.bare && now - this.lastCapture > 250 && params.get("envcap") !== "0") {
-      if (this.capture) this.capture.envRequest = false;
+    if (this.ctl.mode === "chase" && !this.bare && now - this.lastCapture > 250) {
       this.lastCapture = now;
-      if (pathFocus && align < 0.5) {
-        // a scripted camera away from the chase pose (round the car, close to it): the surroundings as the chase
-        // camera sees them (the frame on screen would show the car itself), then the frame again
-        const ec = this.envCam;
-        ec.near = 0.1;
-        ec.far = cam.far;
-        placeChase(ec, chaseInputs(drive, this.T, st), aspect);
-        ec.updateProjectionMatrix();
-        ec.updateMatrixWorld();
-        this.renderer.render(this.scene, ec);
-        this.env.capture(ec, st.yaw);
-        if (this.gen && genFade > 0) this.renderGenerative(this.gen, cam, genFade, aspect);
-        else this.renderer.render(this.scene, cam);
-      } else this.env.capture(cam, st.yaw);
+      this.env.capture(cam, st.yaw);
       this.envPending = 2;
     }
 
     // frame timing and adaptive resolution
-    this.dts[this.dtIdx++ % this.dts.length] = dt * 1000;
     this.frames.push(now);
     while (this.frames.length && now - this.frames[0] > 1000) this.frames.shift();
     this.fps = this.frames.length;
@@ -957,8 +704,6 @@ class App {
     }
     if (now - this.lastHud > 60) {
       this.lastHud = now;
-      // readable from automation without page globals
-      document.body.dataset.stats = JSON.stringify(this.getStats());
       this.hud.update(st);
       const ts = this.tiles?.stats;
       const busy = ts && ts.loading + ts.queued > 0;
@@ -998,7 +743,7 @@ class App {
     for (const c of veh?.children ?? []) (c.userData.vehicle as { setBlended(on: boolean): void } | undefined)?.setBlended(overVideo);
     VEHICLE_OCCLUSION.info.value.x = overVideo ? 1 : 0;
     r.clearDepth();
-    const hide = ([this.spark, this.sky.mesh, this.apron.mesh, this.tiles?.group, this.objects?.group, this.atlas?.group, this.puck, this.photo?.group, this.photo?.backdrop, overVideo ? undefined : veh] as (THREE.Object3D | undefined)[]).filter((o): o is THREE.Object3D => !!o);
+    const hide = ([this.spark, this.sky.mesh, this.apron.mesh, this.tiles?.group, this.objects?.group, this.atlas?.group, this.puck, overVideo ? undefined : veh] as (THREE.Object3D | undefined)[]).filter((o): o is THREE.Object3D => !!o);
     const was = hide.map((o) => o.visible);
     for (const o of hide) o.visible = false;
     const carWas = this.car.root.visible;
@@ -1048,80 +793,6 @@ class App {
     VEHICLE_OCCLUSION.tex.value = this.occRT.texture;
     VEHICLE_OCCLUSION.info.value.set(1, 1 / w, 1 / c.width, 1 / c.height);
   }
-
-  /** capture: what is still on its way for the current drive time (all false / zero = the frame is final) */
-  private captureState() {
-    const ts = this.tiles?.stats;
-    // tiles still fading in after they loaded
-    const live = (this.tiles as unknown as { live?: Map<string, { loadedAt: number }> } | undefined)?.live;
-    let unfaded = 0;
-    if (live) for (const l of live.values()) if (performance.now() - l.loadedAt < 470) unfaded++;
-    const sp = this.spark as unknown as { sorting: boolean; sortDirty: boolean; sortTimeoutId?: unknown };
-    let gen = 0;
-    const g = this.gen as unknown as { players?: { video: HTMLVideoElement; texture: THREE.VideoTexture; clip: unknown }[]; active?: number; fade: number; sync: { want: number }; current?: { fps?: number } } | undefined;
-    if (g?.players && g.fade > 0) {
-      const p = g.players[g.active ?? 0];
-      const v = p.video;
-      const fps = (p.clip as { fps?: number } | null)?.fps ?? 30;
-      if (v.seeking || v.readyState < 2 || Math.abs(v.currentTime - ((Math.floor(g.sync.want * fps) + 0.5) / fps)) > 0.3 / fps) gen = 1;
-      // the frame the video now shows goes to the texture whether or not a frame callback fired
-      p.texture.needsUpdate = true;
-    }
-    const movers = (this.objects as unknown as { movers?: { state: string; parts: { loadedAt: number }[] }[] } | undefined)?.movers;
-    const now = performance.now();
-    return {
-      T: this.T,
-      tiles: ts ? ts.loading + ts.queued : 0,
-      unfaded,
-      sorting: !!sp && (sp.sorting || sp.sortDirty || sp.sortTimeoutId !== undefined),
-      atlas: this.atlas ? this.atlas.stats.pending + this.atlas.unsettled : 0,
-      // still loading, or scanned parts still fading in
-      movers: movers ? movers.filter((m) => m.state === "loading" || m.parts.some((p) => now - p.loadedAt < 320)).length : 0,
-      kit: !this.objects || !!this.vehicleKit,
-      gen,
-      env: this.envPending,
-      // no splats drawn (the director's atlas look): nothing to sort
-      splats: !this.director?.has("atlas"),
-    };
-  }
-
-  getStats() {
-    return {
-      fps: this.fps,
-      frameMs: this.frameMs,
-      scale: this.scale,
-      width: this.renderer.domElement.width,
-      height: this.renderer.domElement.height,
-      drawn: this.spark.activeSplats,
-      loaded: this.tiles?.stats.splatsLoaded ?? 0,
-      tiles: this.tiles?.stats.loaded ?? 0,
-      pending: (this.tiles?.stats.loading ?? 0) + (this.tiles?.stats.queued ?? 0),
-      T: this.T,
-      fog: this.fogColor.getHexString(),
-      wb: this.wb?.gains.map((v) => +v.toFixed(3)),
-      road: this.wb?.road.map((v) => +v.toFixed(3)),
-      frame: this.frameInfo,
-      moverShadows: this.G.moverInfo.value.x,
-      ground: this.atlas && this.atlas.stats,
-      groundFiltered: this.tiles?.filtered ?? 0,
-      movers: this.objects?.loaded ?? 0,
-      envMs: +this.envMs.toFixed(1),
-      photo: this.photo && { ...this.photo.info, dropped: [...this.photo.dropped.keys()], on: Object.fromEntries(Object.entries(this.photoNow).map(([k, v]) => [k, +v.toFixed(2)])), pending: this.photo.pending },
-      gen: this.gen && { fade: +this.gen.fade.toFixed(3), opacity: +this.gen.opacity.toFixed(3), clip: +this.gen.sync.clip.toFixed(3), want: +this.gen.sync.want.toFixed(3), mask: this.gen.hasMask, predicted: this.gen.predicted },
-      sky: this.sky.panoStats && { lum: +this.sky.panoStats.lum.toFixed(3), blotch: +this.sky.panoStats.blotch.toFixed(3), weight: +this.sky.panoStats.weight.toFixed(2) },
-      ...this.spikes(),
-    };
-  }
-
-  /** frame-time spikes over the last 1200 frames */
-  spikes() {
-    const n = Math.min(this.dtIdx, this.dts.length);
-    const a = Array.from(this.dts.subarray(0, n)).sort((x, y) => x - y);
-    return { p99: a[Math.floor(n * 0.99)] ?? 0, max: a[n - 1] ?? 0, over25: a.filter((x) => x > 25).length, frames: n };
-  }
-  resetSpikes() {
-    this.dtIdx = 0;
-  }
 }
 
 const fmtT = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
@@ -1139,19 +810,3 @@ async function main() {
 }
 
 main().catch((e) => console.error(e));
-
-/** horizon height (from the top), car centre height and car width as fractions of the view, camera height above
- *  the road and pitch (degrees, negative = down) */
-function framing(cam: THREE.PerspectiveCamera, st: { x: number; y: number; z: number; yaw: number }) {
-  cam.updateMatrixWorld();
-  const f = new THREE.Vector3();
-  cam.getWorldDirection(f);
-  const hz = new THREE.Vector3(f.x, f.y, 0).normalize().multiplyScalar(1e5).add(cam.position).project(cam);
-  const c = Math.cos(st.yaw), s = Math.sin(st.yaw);
-  const ctr = new THREE.Vector3(st.x + c * 1.45, st.y + s * 1.45, st.z + 0.75);
-  const l = ctr.clone().add(new THREE.Vector3(-s * 0.93, c * 0.93, 0)).project(cam);
-  const r = ctr.clone().add(new THREE.Vector3(s * 0.93, -c * 0.93, 0)).project(cam);
-  const p = ctr.clone().project(cam);
-  const k = (v: number) => +v.toFixed(3);
-  return { horizon: k((1 - hz.y) / 2), carY: k((1 - p.y) / 2), carW: k(Math.abs(l.x - r.x) / 2), camH: +(cam.position.z - st.z).toFixed(2), pitch: +((Math.asin(f.z) * 180) / Math.PI).toFixed(1) };
-}

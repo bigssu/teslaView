@@ -3,7 +3,6 @@
 
 use crate::geom::{exp, rot_z, M3, V3};
 
-pub const WHEELBASE: f64 = 2.89;
 /// Rearmost and foremost body planes along x.
 pub const REAR_X: f64 = -1.00;
 pub const FRONT_X: f64 = 3.77;

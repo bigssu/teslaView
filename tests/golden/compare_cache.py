@@ -38,7 +38,7 @@ for k in ia["tiles"]:
         worst[f] = max(worst.get(f, 0), int(d.max(initial=0)))
         ok &= worst[f] <= 1
 print("largest difference in steps:", worst)
-for k in ("objects", "generated", "photo", "ground"):
+for k in ("objects", "generated", "ground"):
     ok &= bool(ia.get(k)) == bool(ib.get(k))
 print("road grade:", ia.get("grade"), ib.get("grade"))
 if ia.get("grade"):
