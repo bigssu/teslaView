@@ -5,9 +5,14 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ds-atlas.workspace = true
 ds-core.workspace = true
+ds-movers.workspace = true
 anyhow.workspace = true
 nalgebra.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "dx12", "wgsl"] }

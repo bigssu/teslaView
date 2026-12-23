@@ -8,10 +8,13 @@ use ds_core::{
     npz::Npz,
     util::{interp, unwrap},
 };
-use ds_poses::motion::{assemble, bracket, corr_at, correction, runs, Corr};
+use ds_poses::{
+    motion::{assemble, bracket, corr_at, correction, runs, Corr},
+    offline::{problem, smooth},
+};
 use ds_solve::{
     skyline::Skyline,
-    trajectory::{Bundle, Edge, Obs, Patch, Smooth},
+    trajectory::{Bundle, Obs, Patch},
 };
 use nalgebra::{Matrix2, SymmetricEigen, Vector2};
 use rayon::prelude::*;
@@ -38,15 +41,6 @@ fn angles(r: &M3) -> [f64; 3] {
 fn normal(yaw: f64, pitch: f64, roll: f64) -> V3 {
     let (nx, ny) = (-pitch.sin() * roll.cos(), -roll.sin());
     V3::new(yaw.cos() * nx - yaw.sin() * ny, yaw.sin() * nx + yaw.cos() * ny, pitch.cos() * roll.cos())
-}
-
-/// scipy.ndimage.gaussian_filter1d
-fn smooth(v: &[f64], sigma: f64) -> Vec<f64> {
-    let r = (4. * sigma + 0.5) as isize;
-    let k: Vec<f64> = (-r..=r).map(|i| (-0.5 * (i as f64 / sigma).powi(2)).exp()).collect();
-    let (sum, n) = (k.iter().sum::<f64>(), v.len() as isize);
-    let at = |i: isize| v[if i.rem_euclid(2 * n) < n { i.rem_euclid(2 * n) } else { 2 * n - 1 - i.rem_euclid(2 * n) } as usize];
-    (0..n).map(|i| k.iter().zip(-r..).map(|(w, d)| w * at(i + d)).sum::<f64>() / sum).collect()
 }
 
 /// numpy.gradient
@@ -182,32 +176,7 @@ impl Landmarks {
 
     /// The bundle problem of the first fit with its telemetry factors, without landmark positions.
     fn bundle(&self, x: &Context) -> Result<Bundle> {
-        let z = Npz::open(&x.ws.at("data/drive/timeline.npz"))?;
-        let base = &x.inp.base;
-        let drift = |v: Vec<f64>, c: usize| smooth(&v.iter().zip(base).map(|(v, b)| v - b[c]).collect::<Vec<_>>(), 24.);
-        let (gx, gy) = (drift(z.f64("gps_x")?, 0), drift(z.f64("gps_y")?, 1));
-        let mut prior: Vec<[f64; 5]> = x.blocks().iter().map(|&i| [gx[i], gy[i], 0.034, 2.2, 0.70]).collect();
-        prior[0] = [0., 0., 0.034, 0.01, 0.01];
-        let cams = x
-            .cams
-            .iter()
-            .map(|c| {
-                let r = c.ego_cam.r.transpose();
-                let v = [&c.params[..], r.as_slice(), c.ego_cam.p.as_slice()].concat();
-                v.try_into().unwrap()
-            })
-            .collect();
         let (ids, tk) = (&x.k.ids, &x.tk);
-        let at = |j: usize| base[x.s.ix[x.k.sk[j]]];
-        let (mut edges, mut smooth) = (vec![], vec![]);
-        for j in (0..tk.len() - 1).filter(|&j| ids[j] != ids[j + 1]) {
-            let (p, q, dt) = (at(j), at(j + 1), tk[j + 1] - tk[j]);
-            let (dx, dy, a, b) = (q[0] - p[0], q[1] - p[1], ids[j] as u32, ids[j + 1] as u32);
-            edges.push(Edge { a, b, dx, dy, yaw: (p[2] + q[2]) / 2., dist: dx.hypot(dy) });
-            if j > 0 && ids[j - 1] != ids[j] && dt.max(tk[j] - tk[j - 1]) < 0.55 {
-                smooth.push(Smooth { knots: [ids[j - 1] as u32, a, b], dt: [tk[j] - tk[j - 1], dt] });
-            }
-        }
         let point = self.n.iter().enumerate().flat_map(|(i, &n)| std::iter::repeat_n(i as u32, n));
         let obs = point
             .enumerate()
@@ -218,7 +187,7 @@ impl Landmarks {
                 Obs { a: ids[j] as u32, b: ids[j + 1] as u32, point, cam: c as u32, alpha, base: x.inp.sample(t), uv }
             })
             .collect();
-        Ok(Bundle { cams, prior, edges, smooth, obs, ..Default::default() })
+        Ok(Bundle { obs, ..problem(x.ws, &x.cams, &x.inp, &x.s, &x.k, tk)? })
     }
 }
 

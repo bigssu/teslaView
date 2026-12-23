@@ -2,7 +2,7 @@
 pub mod motion;
 
 mod causal;
-mod offline;
+pub mod offline;
 mod tracks;
 mod wide;
 

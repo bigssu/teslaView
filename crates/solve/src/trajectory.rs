@@ -26,6 +26,7 @@ pub struct Edge {
     pub dx: f64,
     pub dy: f64,
     pub yaw: f64,
+    /// Along the heading: negative in reverse.
     pub dist: f64,
 }
 
@@ -132,11 +133,11 @@ impl Factor for Term<'_> {
             Term::Edge { e, .. } => {
                 let (a, b) = p.split_at(6);
                 let (s, c) = ((a[2] + b[2]) * 0.5 + e.yaw).sin_cos();
-                let (x, y, d) = (b[3] - a[3] + e.dx, b[4] - a[4] + e.dy, e.dist);
-                r[0] = (c * x + s * y - d) / (0.025 + 0.022 * d);
+                let (x, y, d) = (b[3] - a[3] + e.dx, b[4] - a[4] + e.dy, e.dist.abs());
+                r[0] = (c * x + s * y - e.dist) / (0.025 + 0.022 * d);
                 r[1] = (c * y - s * x) / (0.018 + 0.012 * d);
                 r[2] = (b[2] - a[2]) / (0.0016 + 0.0007 * d);
-                r[3] = (b[5] - a[5] + (a[1] + b[1]) * 0.5 * d) / (0.023 + 0.025 * d);
+                r[3] = (b[5] - a[5] + (a[1] + b[1]) * 0.5 * e.dist) / (0.023 + 0.025 * d);
             }
             Term::Smooth(s) => {
                 let sum = s.dt[0] + s.dt[1];
@@ -218,5 +219,18 @@ impl Bundle {
         self.knots = x.chunks_exact(6).map(|v| v.try_into().unwrap()).collect();
         self.points = points;
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reversing_agrees_with_telemetry() {
+        let yaw = 0.3_f64;
+        let edge = Edge { a: 0, b: 1, dx: -yaw.cos(), dy: -yaw.sin(), yaw, dist: -1. };
+        let mut b = Bundle { knots: vec![[0.; 6]; 2], prior: vec![[0., 0., 0.03, 1., 1.]; 2], edges: vec![edge], loss: 1., ..Default::default() };
+        assert!(b.solve(5).unwrap().initial_cost < 1e-12);
     }
 }

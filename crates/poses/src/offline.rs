@@ -151,40 +151,8 @@ impl Fit<'_> {
         self.tracks = self.tracks.par_iter().filter_map(keep).collect();
     }
 
-    fn solve(&mut self, iterations: usize, loss: f64, gps: &[[f64; 2]]) -> Result<()> {
-        let mut b = Bundle {
-            cams: self
-                .cams
-                .iter()
-                .map(|c| {
-                    let (r, p) = (c.ego_cam.r, c.ego_cam.p);
-                    let mut v = [0.; 20];
-                    v[..8].copy_from_slice(&c.params);
-                    (0..9).for_each(|i| v[8 + i] = r[(i / 3, i % 3)]);
-                    (0..3).for_each(|i| v[17 + i] = p[i]);
-                    v
-                })
-                .collect(),
-            knots: self.corr.clone(),
-            prior: gps.iter().map(|g| [g[0], g[1], 0.034, 2.2, 0.7]).collect(),
-            loss,
-            ..Default::default()
-        };
-        b.prior[0] = [0., 0., 0.034, 0.01, 0.01];
-        let base: Vec<Base> = self.k.sk.iter().map(|&k| self.inp.base[self.s.ix[k]]).collect();
-        let (ids, tk) = (&self.k.ids, &self.tk);
-        for j in 0..tk.len() - 1 {
-            let (a, c, dt) = (ids[j], ids[j + 1], tk[j + 1] - tk[j]);
-            if a == c {
-                continue;
-            }
-            let (dx, dy) = (base[j + 1][0] - base[j][0], base[j + 1][1] - base[j][1]);
-            let yaw = (base[j][2] + base[j + 1][2]) / 2.;
-            b.edges.push(trajectory::Edge { a: a as u32, b: c as u32, dx, dy, yaw, dist: dx.hypot(dy) });
-            if j > 0 && ids[j - 1] != a && dt.max(tk[j] - tk[j - 1]) < 0.55 {
-                b.smooth.push(trajectory::Smooth { knots: [ids[j - 1] as u32, a as u32, c as u32], dt: [tk[j] - tk[j - 1], dt] });
-            }
-        }
+    fn solve(&mut self, problem: &Bundle, iterations: usize, loss: f64) -> Result<()> {
+        let mut b = Bundle { knots: self.corr.clone(), loss, ..problem.clone() };
         for (i, t) in self.tracks.iter().enumerate() {
             b.points.push(t.x.into());
             b.obs.extend(t.obs.iter().map(|o| trajectory::Obs {
@@ -261,7 +229,7 @@ impl Fit<'_> {
 }
 
 /// scipy.ndimage.gaussian_filter1d
-fn smooth(v: &[f64], sigma: f64) -> Vec<f64> {
+pub fn smooth(v: &[f64], sigma: f64) -> Vec<f64> {
     let r = (4. * sigma + 0.5) as isize;
     let k: Vec<f64> = (-r..=r).map(|i| (-0.5 * (i as f64 / sigma).powi(2)).exp()).collect();
     let (sum, n) = (k.iter().sum::<f64>(), v.len() as isize);
@@ -272,15 +240,41 @@ fn smooth(v: &[f64], sigma: f64) -> Vec<f64> {
     (0..n).map(|i| k.iter().zip(-r..).map(|(w, d)| w * at(i + d)).sum::<f64>() / sum).collect()
 }
 
+/// Cameras and telemetry factors of the whole-drive fit; landmarks, start and loss are the caller's.
+pub fn problem(ws: &Space, cams: &[&Camera], inp: &Inputs, s: &Schedule, k: &Knots, tk: &[f64]) -> Result<Bundle> {
+    let z = Npz::open(&ws.at("data/drive/timeline.npz"))?;
+    let drift = |g: Vec<f64>, c: usize| smooth(&g.iter().zip(&inp.base).map(|(g, b)| g - b[c]).collect::<Vec<_>>(), 24.);
+    let (gx, gy) = (drift(z.f64("gps_x")?, 0), drift(z.f64("gps_y")?, 1));
+    let firsts = k.sk.iter().zip(&k.first).filter(|(_, f)| **f).map(|(&k, _)| s.ix[k]);
+    let mut b = Bundle { prior: firsts.map(|i| [gx[i], gy[i], 0.034, 2.2, 0.7]).collect(), ..Default::default() };
+    b.prior[0] = [0., 0., 0.034, 0.01, 0.01];
+    b.cams = cams
+        .iter()
+        .map(|c| {
+            // By rows.
+            let r = c.ego_cam.r.transpose();
+            [&c.params[..], r.as_slice(), c.ego_cam.p.as_slice()].concat().try_into().unwrap()
+        })
+        .collect();
+    let (ids, base) = (&k.ids, |j: usize| inp.base[s.ix[k.sk[j]]]);
+    for j in (0..tk.len() - 1).filter(|&j| ids[j] != ids[j + 1]) {
+        let (p, q, dt) = (base(j), base(j + 1), tk[j + 1] - tk[j]);
+        let (dx, dy, yaw) = (q[0] - p[0], q[1] - p[1], (p[2] + q[2]) / 2.);
+        let (a, c, dist) = (ids[j] as u32, ids[j + 1] as u32, dx.hypot(dy).copysign(dx * yaw.cos() + dy * yaw.sin()));
+        b.edges.push(trajectory::Edge { a, b: c, dx, dy, yaw, dist });
+        if j > 0 && ids[j - 1] != ids[j] && dt.max(tk[j] - tk[j - 1]) < 0.55 {
+            b.smooth.push(trajectory::Smooth { knots: [ids[j - 1] as u32, a, c], dt: [tk[j] - tk[j - 1], dt] });
+        }
+    }
+    Ok(b)
+}
+
 pub fn run(ws: &Space, cams: &[&Camera], inp: &Inputs, s: &Schedule, lk: &[Tracks], cross: Vec<Vec<Sight>>, causal: Vec<Corr>) -> Result<()> {
     let k = knots(s, &inp.tl.t, &inp.stop);
     let tk: Vec<f64> = k.sk.iter().map(|&i| s.t[i]).collect();
     ensure!(tk.len() > 2, "the drive is too short for a trajectory fit");
     let firsts: Vec<usize> = k.sk.iter().zip(&k.first).filter(|(_, f)| **f).map(|(&k, _)| k).collect();
-    let z = Npz::open(&ws.at("data/drive/timeline.npz"))?;
-    let drift = |g: Vec<f64>, c: usize| smooth(&g.iter().zip(&inp.base).map(|(g, b)| g - b[c]).collect::<Vec<_>>(), 24.);
-    let (gx, gy) = (drift(z.f64("gps_x")?, 0), drift(z.f64("gps_y")?, 1));
-    let gps: Vec<[f64; 2]> = firsts.iter().map(|&k| [gx[s.ix[k]], gy[s.ix[k]]]).collect();
+    let problem = problem(ws, cams, inp, s, &k, &tk)?;
     let mut groups: Vec<Vec<Vec<Sight>>> = lk
         .iter()
         .enumerate()
@@ -307,8 +301,8 @@ pub fn run(ws: &Space, cams: &[&Camera], inp: &Inputs, s: &Schedule, lk: &[Track
         .save(&ws.at("work/poses/hold.npz"))?;
     f.tracks = f.triangulate(&train);
     println!("{} candidate landmarks, {} usable, {} held out", train.len(), f.tracks.len(), hold.len());
-    f.solve(32, 3.2, &gps)?;
+    f.solve(&problem, 32, 3.2)?;
     f.prune(5.);
-    f.solve(24, 2., &gps)?;
+    f.solve(&problem, 24, 2.)?;
     f.save(ws)
 }

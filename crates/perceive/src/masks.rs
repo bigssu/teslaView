@@ -160,12 +160,12 @@ struct Job {
     previous: Option<usize>,
 }
 
-/// Segment every keyframe: `masks/{sky,road}/<cam>/<n>.png` (255 = yes), `masks/dyn/<cam>/<n>.png` (track ids) and
+/// Segment every keyframe: `masks/{sky,road}/<cam>/<n>.png` (255 = yes), `masks/sem` (class, 255 = unknown), `masks/dyn/<cam>/<n>.png` (track ids) and
 /// `.json` (its objects). Frames that have their .json are done and are skipped.
 pub fn masks(ws: &Space, worker: &mut Worker) -> Result<()> {
     let keys = Keyframes::load(ws)?.frames;
     let rig = Rig::load(&ws.at("calib/rig.json"))?;
-    remove_stale(ws, &rig, "masks", &["sky", "road", "dyn"], &[])?;
+    remove_stale(ws, &rig, "masks", &["sky", "road", "sem", "dyn"], &[])?;
     let (w, h) = GRID;
     let mut jobs = vec![];
     let mut next = [1u16; CAMS.len()];
@@ -221,13 +221,15 @@ pub fn masks(ws: &Space, worker: &mut Worker) -> Result<()> {
                 let m = owner.iter().map(|&o| if o > 0 && q[o as usize - 1].label == label { 255 } else { 0 }).collect();
                 write_png(&path(ws, kind, CAMS[j.cam], j.n), &Img::from_vec(w, h, 1, m))?;
             }
+            let class = owner.iter().map(|&o| if o > 0 { q[o as usize - 1].label } else { 255 }).collect();
+            write_png(&path(ws, "sem", CAMS[j.cam], j.n), &Img::from_vec(w, h, 1, class))?;
             write_png16(&path(ws, "dyn", CAMS[j.cam], j.n), ids)
         })?;
         // The record marks a frame as done; in order, so a restart finds the previous keyframe's tracks.
         batch.iter().zip(&records).try_for_each(|(j, (_, record))| write_atomic(&record_path(ws, CAMS[j.cam], j.n), record))
     })?;
     for (cam, k) in CAMS.iter().flat_map(|cam| keys[*cam].iter().map(move |k| (cam, k))) {
-        for p in [path(ws, "sky", cam, k.n), path(ws, "road", cam, k.n), path(ws, "dyn", cam, k.n), record_path(ws, cam, k.n)] {
+        for p in ["sky", "road", "sem", "dyn"].map(|kind| path(ws, kind, cam, k.n)).into_iter().chain([record_path(ws, cam, k.n)]) {
             ensure!(p.metadata().is_ok_and(|m| m.len() > 0), "{} is missing or empty", p.display());
         }
     }

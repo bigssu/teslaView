@@ -158,7 +158,6 @@ pub struct Camera {
     pub name: String,
     pub width: usize,
     pub height: usize,
-    pub model: Model,
     /// fx, fy, cx, cy, then the fisheye's k1..k4.
     pub params: [f64; 8],
     pub ego_cam: Pose,
@@ -177,7 +176,6 @@ impl Camera {
             name: name.into(),
             width: s.width,
             height: s.height,
-            model: s.model,
             params: s.params,
             ego_cam: Pose::from_rows(&s.ego_cam),
             time_offset_s: s.time_offset_s,
