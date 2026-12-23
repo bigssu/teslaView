@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+ds-core = { path = "crates/core" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+nalgebra = "0.35"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[profile.release]
+lto = "thin"
+debug = "line-tables-only"
+
+# Tests exercise image kernels; unoptimised they are unusably slow.
+[profile.dev]
+opt-level = 2

@@ -1,0 +1,18 @@
+//! Shared geometry, file formats and image kernels for every dashsplat stage.
+pub mod cv;
+pub mod geom;
+pub mod img;
+pub mod kd;
+pub mod npz;
+pub mod ply;
+pub mod util;
+
+/// Camera order used by every array in the data contract.
+pub const CAMS: [&str; 6] = [
+    "front",
+    "back",
+    "left_pillar",
+    "right_pillar",
+    "left_repeater",
+    "right_repeater",
+];

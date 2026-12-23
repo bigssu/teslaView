@@ -1,0 +1,17 @@
+[package]
+name = "ds-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+nalgebra.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+half = "2"
+jpeg-encoder = { version = "0.7", features = ["simd"] }
+png = "0.18"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+zune-jpeg = "0.5"
