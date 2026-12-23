@@ -5,10 +5,10 @@ use anyhow::{ensure, Context, Result};
 use ds_core::{cv::*, exposure::*, geom::*, img::*, ply::*, util::*, CAMS};
 use rayon::prelude::*;
 use serde::Deserialize;
-use serde_json::json;
 use std::sync::mpsc::sync_channel;
 
 const CROP: (usize, usize) = (288, 112);
+const UPDATES: usize = 1600;
 /// Updates in a row from one image, each with its own crop.
 const PER_IMAGE: usize = 6;
 
@@ -122,9 +122,8 @@ fn views(w: &Window, e: &Teacher, random: &mut Random, mut done: impl FnMut(Crop
     Ok(())
 }
 
-pub fn fit(w: &Window, steps: usize, objects: &mut Objects) -> Result<serde_json::Value> {
+pub fn fit(w: &Window, objects: &mut Objects) -> Result<()> {
     let mut teachers: Vec<Teacher> = read_json(&w.ws.at("work/run/teacher/manifest.json"))?;
-    let all = teachers.len();
     // Every tenth station is held out.
     teachers.retain(|e| e.station % 10 != 0);
     let photos: Vec<_> = (0..6).flat_map(|c| w.segmented(c, 0.).map(move |e| (c, e))).collect();
@@ -134,25 +133,23 @@ pub fn fit(w: &Window, steps: usize, objects: &mut Objects) -> Result<serde_json
     let mut raster = Raster::new(&splats)?.context("the fit needs a graphics card with Vulkan or DirectX 12")?;
 
     // Updates of one image. Images are independent, so several are prepared side by side while the GPU works.
-    let image = |b: usize| -> Result<(bool, Vec<Packet>)> {
+    let image = |b: usize| -> Result<Vec<Packet>> {
         let mut random = Random((503 << 32) + b as u64);
-        let photo = random.share() < 0.54;
         let mut packets = vec![];
         let mut plan = |c: Crop, colour_range: f64| shapes.plan(&c, colour_range).map(|p| packets.push(p)).is_some();
-        if photo {
+        if random.share() < 0.54 {
             let (c, e) = photos[random.below(photos.len())];
             photographs(w, c, e, &mut random, |c| plan(c, 0.11)).with_context(|| format!("{} frame {}", CAMS[c], e.key.n))?;
         } else {
             let e = &teachers[random.below(teachers.len())];
             views(w, e, &mut random, |c| plan(c, 0.165))?;
         }
-        Ok((photo, packets))
+        Ok(packets)
     };
-    let mut updates = [0; 2];
     std::thread::scope(|s| -> Result<()> {
         let (tx, rx) = sync_channel(2);
         s.spawn(move || {
-            for b in (0..steps).step_by(6) {
+            for b in (0..UPDATES).step_by(6) {
                 let some: Vec<_> = (b..b + 6).into_par_iter().map(&image).collect();
                 if tx.send(some).is_err() {
                     return;
@@ -162,26 +159,22 @@ pub fn fit(w: &Window, steps: usize, objects: &mut Objects) -> Result<serde_json
         let mut i = 0;
         for some in rx {
             for one in some {
-                let (photo, packets) = one?;
-                for p in packets.iter().take(steps - i) {
-                    raster.update(p, 0.52 + 0.36 * (1. - i as f64 / steps as f64))?;
-                    updates[photo as usize] += 1;
+                for p in one?.iter().take(UPDATES - i) {
+                    raster.update(p, 0.52 + 0.36 * (1. - i as f64 / UPDATES as f64))?;
                     i += 1;
                 }
             }
-            if i == steps {
+            if i == UPDATES {
                 return Ok(());
             }
         }
-        anyhow::bail!("only {i} of {steps} updates found standing splats in view")
+        anyhow::bail!("only {i} of {UPDATES} updates found standing splats in view")
     })?;
     let mut fitted = raster.read(splats.len())?.into_iter();
     for (a, p) in objects.iter_mut().flat_map(|v| &mut v.1).zip(&mut fitted) {
         (0..3).for_each(|k| a[6 + k] = ((p[k] as f64 - 0.5) / C0) as f32);
         a[9] = p[3];
     }
-    Ok(json!({
-        "updates": {"real": updates[1], "teacher": updates[0]}, "native_crops": CROP, "adapter": raster.adapter,
-        "held_views": all - teachers.len(),
-    }))
+    println!("{} splats fitted on {}", splats.len(), raster.adapter);
+    Ok(())
 }

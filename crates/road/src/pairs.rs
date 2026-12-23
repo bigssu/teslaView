@@ -7,7 +7,6 @@ use ds_core::{
     drive::{frame_path, Space, Windows},
     geom::{Camera, Trajectory, V2, V3},
     img::{read_rgb, Gray, Rgb},
-    npz::{read_npy, write_npy, Array},
     CAMS,
 };
 use ds_poses::motion::{knots, Inputs, Schedule};
@@ -36,30 +35,8 @@ pub struct Pair {
     pub a: Sight,
     pub b: Sight,
     pub score: f32,
-    /// Lead over the second best position.
-    pub margin: f32,
     /// Kept out of the fit; chosen by place, so no other pair sees the same road.
     pub hold: bool,
-    pub world: [f32; 2],
-}
-
-/// `work/road/pairs.npy`
-pub fn save(ws: &Space, pairs: &[Pair]) -> Result<()> {
-    let rows: Vec<f32> = pairs
-        .iter()
-        .flat_map(|p| {
-            let s = |s: &Sight| [s.k as f32, s.c as f32, s.uv[0], s.uv[1]];
-            let (a, b) = (s(&p.a), s(&p.b));
-            [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], p.score, p.margin, p.hold as u8 as f32, p.world[0], p.world[1]]
-        })
-        .collect();
-    write_npy(&ws.at("work/road/pairs.npy"), &Array::new(&[pairs.len(), 13], &rows))
-}
-
-pub fn load(ws: &Space) -> Result<Vec<Pair>> {
-    let v = read_npy(&ws.at("work/road/pairs.npy"))?.f32()?;
-    let s = |r: &[f32]| Sight { k: r[0] as usize, c: r[1] as usize, uv: [r[2], r[3]] };
-    Ok(v.chunks_exact(13).map(|r| Pair { a: s(r), b: s(&r[4..]), score: r[8], margin: r[9], hold: r[10] != 0., world: [r[11], r[12]] }).collect())
 }
 
 /// Where each cell of the flat plan around the car lies in the picture.
@@ -232,8 +209,8 @@ fn correlate(m: &[i16], t: &Patch, n: usize, allowed: impl Fn(usize) -> bool) ->
         .collect()
 }
 
-/// Distinct maximum with a parabola through its neighbours: position, score, lead.
-fn peak(mut r: Vec<f32>, n: usize, delta: usize) -> Option<([f64; 2], f32, f32)> {
+/// Distinct maximum with a parabola through its neighbours: position and score.
+fn peak(mut r: Vec<f32>, n: usize, delta: usize) -> Option<([f64; 2], f32)> {
     let mut i = 0;
     for k in 1..r.len() {
         if r[k] > r[i] {
@@ -249,13 +226,13 @@ fn peak(mut r: Vec<f32>, n: usize, delta: usize) -> Option<([f64; 2], f32, f32)>
     for v in y.saturating_sub(delta)..(y + delta + 1).min(n) {
         r[v * n + x.saturating_sub(delta)..v * n + (x + delta + 1).min(n)].fill(-1.);
     }
-    let margin = hi - r.into_iter().fold(f32::MIN, f32::max);
-    (margin > 0.065).then_some((at, hi, margin))
+    // The second best position must be clearly worse.
+    (hi - r.into_iter().fold(f32::MIN, f32::max) > 0.065).then_some((at, hi))
 }
 
 /// Find the patch around corner `c` of `a` in `b`, near `guess`, where `rot` turns the axes of `a`
-/// into those of `b`. Returns the position in `b`, the score and its lead.
-fn locate(a: &View, c: [usize; 2], b: &View, guess: V2, rot: [f64; 2]) -> Option<(V2, f32, f32)> {
+/// into those of `b`. Returns the position in `b` and the score.
+fn locate(a: &View, c: [usize; 2], b: &View, guess: V2, rot: [f64; 2]) -> Option<(V2, f32)> {
     const N: usize = 2 * RAD + 1;
     const W: usize = N + PATCH - 1;
     const BACK: usize = 7;
@@ -286,7 +263,7 @@ fn locate(a: &View, c: [usize; 2], b: &View, guess: V2, rot: [f64; 2]) -> Option
             bilinear(&b.gray, p.x, p.y).round_ties_even() as i16
         })
         .collect();
-    let (pt, score, margin) = peak(correlate(&area, &t, N, |i| free[i]), N, 4)?;
+    let (pt, score) = peak(correlate(&area, &t, N, |i| free[i]), N, 4)?;
     // The match must lead back to the corner.
     let (ix, iy) = (pt[0].floor(), pt[1].floor());
     let (fx, fy) = ((pt[0] - ix) as f32, (pt[1] - iy) as f32);
@@ -305,11 +282,11 @@ fn locate(a: &View, c: [usize; 2], b: &View, guess: V2, rot: [f64; 2]) -> Option
             a.gray.data[y * w + x] as i16
         })
         .collect();
-    let (back, ..) = peak(correlate(&around, &found, 2 * BACK + 1, |_| true), 2 * BACK + 1, 3)?;
+    let (back, _) = peak(correlate(&around, &found, 2 * BACK + 1, |_| true), 2 * BACK + 1, 3)?;
     if (back[0] - BACK as f64).hypot(back[1] - BACK as f64) > 0.95 {
         return None;
     }
-    Some((guess + turn(pt[0] - RAD as f64, pt[1] - RAD as f64), score, margin))
+    Some((guess + turn(pt[0] - RAD as f64, pt[1] - RAD as f64), score))
 }
 
 /// Match road patches between every exposure and those up to 17 m before it.
@@ -364,7 +341,7 @@ pub fn build(ws: &Space, cams: &[&Camera], inp: &Inputs, s: &Schedule) -> Result
                         if !inside || !plan.valid[guess.y as usize * plan.w + guess.x as usize] {
                             continue;
                         }
-                        let Some((found, score, margin)) = locate(a, *c, b, guess, [cs, sn]) else { continue };
+                        let Some((found, score)) = locate(a, *c, b, guess, [cs, sn]) else { continue };
                         let ua = plans[ci].pixel(cams[ci], V2::new(c[0] as f64, c[1] as f64));
                         let (Some(ua), Some(ub)) = (ua, plan.pixel(cams[cj], found)) else { continue };
                         let sight = |k: usize, c: usize, u: V2| Sight { k, c, uv: [u.x as f32, u.y as f32] };
@@ -372,9 +349,7 @@ pub fn build(ws: &Space, cams: &[&Camera], inp: &Inputs, s: &Schedule) -> Result
                             a: sight(k, ci, ua),
                             b: sight(keep[q], cj, ub),
                             score,
-                            margin,
                             hold: (w.x.floor() as i64 * 5519 + w.y.floor() as i64 * 7699) % 5 == 0,
-                            world: [w.x as f32, w.y as f32],
                         });
                     }
                 }
@@ -432,7 +407,7 @@ mod tests {
             let (u, v) = (x - 83.3, y - 77.8);
             texture(cs * u + sn * v + 80., -sn * u + cs * v + 80.)
         });
-        let (p, score, _) = locate(&a, [80, 80], &b, V2::new(80., 80.), [cs, sn]).unwrap();
+        let (p, score) = locate(&a, [80, 80], &b, V2::new(80., 80.), [cs, sn]).unwrap();
         assert!((p - V2::new(83.3, 77.8)).norm() < 0.1 && score > 0.99, "{p} {score}");
         let mut m = vec![true; 40 * 40];
         m[20 * 40 + 20] = false;

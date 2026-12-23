@@ -1,10 +1,9 @@
 //! Last test of every splat: do independent photographs see a surface there, or do they see through it (port of
 //! stitch/v5visibility.{py,cpp} and v5wallguard.py)?
-use crate::{scene::*, seed::*};
+use crate::{raster::sigmoid, scene::*, seed::*};
 use anyhow::Result;
 use ds_core::{exposure::*, geom::*, img::*, ply::*};
 use rayon::prelude::*;
-use serde_json::json;
 
 /// Weighted votes about one splat.
 #[derive(Clone, Copy)]
@@ -100,7 +99,7 @@ pub fn guard(w: &Window, walls: &[Vec<Splat>]) -> Result<Vec<bool>> {
     Ok(samples.par_iter().zip(&votes).map(judge).collect())
 }
 
-pub fn clean(w: &Window, objects: &mut Objects) -> Result<serde_json::Value> {
+pub fn clean(w: &Window, objects: &mut Objects) -> Result<()> {
     objects.retain(|v| !v.1.is_empty());
     let spheres: Vec<_> = objects.iter().map(|v| sphere(&v.1)).collect();
     let mut votes: Vec<Vec<Votes>> = objects.iter().map(|v| vec![NONE; v.1.len()]).collect();
@@ -111,9 +110,8 @@ pub fn clean(w: &Window, objects: &mut Objects) -> Result<serde_json::Value> {
             })
         })?;
     }
-    let count = objects.par_iter_mut().zip(&votes).map(|((t, a), votes)| {
+    objects.par_iter_mut().zip(&votes).for_each(|((t, a), votes)| {
         let verified = t.id.starts_with("columns_") || t.id.starts_with("facade_");
-        let mut count = [a.len(), 0, 0, 0];
         let mut votes = votes.iter();
         a.retain_mut(|a| {
             let s = votes.next().unwrap();
@@ -132,13 +130,8 @@ pub fn clean(w: &Window, objects: &mut Objects) -> Result<serde_json::Value> {
             keep &= !(s.sky as f64 > surface + 2. && (s.sign as f64) < 0.35 * surface);
             let alpha = (sigmoid(a[9]) * (0.36 + 0.79 * share).clamp(0.42, 1.)).clamp(0.01, 0.98);
             a[9] = (alpha / (1. - alpha)).ln() as f32;
-            count[1] += keep as usize;
-            count[2] += (keep && parked) as usize;
-            count[3] += (keep && verified) as usize;
             keep
         });
-        count
     });
-    let [input, retained, vehicle, verified] = count.reduce(|| [0; 4], |a, b| std::array::from_fn(|k| a[k] + b[k]));
-    Ok(json!({"input": input, "retained": retained, "vehicle_class_supported": vehicle, "verified_structure_survivors": verified}))
+    Ok(())
 }

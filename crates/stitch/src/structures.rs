@@ -333,6 +333,26 @@ fn hull(points: &[[f64; 2]], margin: f64) -> impl Fn([f64; 2]) -> bool {
     move |q| edges.iter().all(|&(a, b)| -cross(a, b, q) / (b[0] - a[0]).hypot(b[1] - a[1]) < margin)
 }
 
+/// Distance of a point from an upright plane: unit normal and offset.
+fn off(l: &(V2, f64), p: &V3) -> f64 {
+    (p.xy().dot(&l.0) - l.1).abs()
+}
+
+/// Of the upright planes through 130 random pairs of points, the one with the most points near it.
+fn line(p: &[V3], random: &mut Random) -> Option<(V2, f64)> {
+    let lines: Vec<(V2, f64)> = (0..130)
+        .filter_map(|_| {
+            let (a, b) = (p[random.below(p.len())].xy(), p[random.below(p.len())].xy());
+            // The same place twice has no direction; every point would lie on that plane.
+            let u = (b - a).try_normalize(1e-8)?;
+            let n = V2::new(-u.y, u.x);
+            Some((n, n.dot(&a)))
+        })
+        .collect();
+    let score: Vec<usize> = lines.par_iter().map(|l| p.iter().filter(|p| off(l, p) < 0.35).count()).collect();
+    (0..lines.len()).rev().max_by_key(|&i| score[i]).map(|i| lines[i])
+}
+
 /// Upright planes through the building corners, as splats by plane with the colours the photographs show.
 fn facades(w: &Window, points: Vec<V3>) -> Result<Vec<Vec<Splat>>> {
     const CELL: f64 = 18.;
@@ -353,17 +373,7 @@ fn facades(w: &Window, points: Vec<V3>) -> Result<Vec<Vec<Splat>>> {
             if p.len() < 28 {
                 break;
             }
-            let lines: Vec<(V2, f64)> = (0..130)
-                .map(|_| {
-                    let (a, b) = (p[random.below(p.len())].xy(), p[random.below(p.len())].xy());
-                    let u = (b - a) / (b - a).norm().max(1e-8);
-                    let n = V2::new(-u.y, u.x);
-                    (n, n.dot(&a))
-                })
-                .collect();
-            let off = |l: &(V2, f64), p: &V3| (p.xy().dot(&l.0) - l.1).abs();
-            let score: Vec<usize> = lines.par_iter().map(|l| p.iter().filter(|p| off(l, p) < 0.35).count()).collect();
-            let best = lines[(0..lines.len()).rev().max_by_key(|&i| score[i]).unwrap()];
+            let Some(best) = line(&p, &mut random) else { break };
             let (on, rest): (Vec<V3>, Vec<V3>) = p.into_iter().partition(|p| off(&best, p) < 0.45);
             p = rest;
             let span = |k: usize| on.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max) - on.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min);
@@ -460,33 +470,28 @@ pub fn find(w: &Window) -> Result<(Vec<Splat>, Vec<Vec<Splat>>)> {
     Ok((confirmed(w, columns(w, &parts)?)?, facades(w, points)?))
 }
 
-/// Remove the splats that fill the same space as a column or wall. Returns how many.
-pub fn clear(objects: &mut Objects, columns: &[Splat], walls: &[Vec<Splat>]) -> [usize; 2] {
+/// Remove the splats that fill the same space as a column or wall.
+pub fn clear(objects: &mut Objects, columns: &[Splat], walls: &[Vec<Splat>]) {
     let at = |a: &Splat| [a[0] as f64, a[1] as f64, a[2] as f64];
     let walls: Vec<&Splat> = walls.iter().flatten().collect();
     let (near_column, near_wall) = (KdTree::new(columns.iter().map(at).collect()), KdTree::new(walls.iter().map(|a| at(a)).collect()));
     let taken = |a: &Splat| {
         let p = at(a);
         let (d, i) = near_column.nearest(&p);
-        let column = d < 0.18 && {
+        if d < 0.18 {
             let b = &columns[i];
-            (p[0] - b[0] as f64).hypot(p[1] - b[1] as f64) < (1.15 * (b[10] as f64).exp()).max(0.055)
-        };
+            if (p[0] - b[0] as f64).hypot(p[1] - b[1] as f64) < (1.15 * (b[10] as f64).exp()).max(0.055) {
+                return true;
+            }
+        }
         let (d, i) = near_wall.nearest(&p);
-        let wall = d < 0.40 && {
+        d < 0.40 && {
             let b = walls[i];
             let off: f64 = (0..3).map(|k| (p[k] - b[k] as f64) * b[3 + k] as f64).sum();
             off.abs() < 0.30 && d < (b[10] as f64).exp() * 2.9
-        };
-        [column, wall]
+        }
     };
-    let removed = objects.par_iter_mut().map(|(_, a)| {
-        let hit: Vec<_> = a.par_iter().map(taken).collect();
-        let mut i = hit.iter();
-        a.retain(|_| !i.next().unwrap().contains(&true));
-        [0, 1].map(|k| hit.iter().filter(|h| h[k]).count())
-    });
-    removed.reduce(|| [0; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
+    objects.par_iter_mut().for_each(|(_, a)| a.retain(|a| !taken(a)));
 }
 
 #[cfg(test)]
@@ -501,6 +506,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn both_walls_of_a_corner_are_found() {
+        for seed in 0..20 {
+            let mut random = Random(seed);
+            // Two walls of 10 m that meet at a right angle, 40 and 30 points.
+            let mut at = |i: usize| (0.1 * random.share() - 0.05, 10. * random.share(), (i % 5) as f64);
+            let mut p: Vec<V3> = (0..70).map(|i| (i, at(i))).map(|(i, (d, s, z))| if i < 40 { V3::new(s, d, z) } else { V3::new(d, s, z) }).collect();
+            for along in [V2::x(), V2::y()] {
+                let l = line(&p, &mut random).unwrap();
+                assert!(l.0.dot(&along).abs() < 0.1, "seed {seed}: {l:?}");
+                p.retain(|p| off(&l, p) >= 0.45);
+            }
+        }
+    }
+
     /// A new column takes the place of old splats around its axis; a new wall only of those close to its plane.
     #[test]
     fn clear_replaces_old_splats() {
@@ -511,8 +531,9 @@ mod tests {
         let tile = Tile { file: String::new(), id: String::new(), layer: "objects".into(), count: 0, bbox: vec![], rest: Default::default() };
         let old = vec![at(0.05, 0., 2.), at(0.16, 0., 2.), at(10.1, 0.2, 2.), at(10.32, 0., 2.), at(9.9, 0.3, 2.)];
         let mut objects = vec![(tile, old)];
-        assert_eq!(clear(&mut objects, &[], &[]), [0, 0]);
-        assert_eq!(clear(&mut objects, &[at(0., 0., 2.)], &[vec![wall]]), [1, 1]);
+        clear(&mut objects, &[], &[]);
+        assert_eq!(objects[0].1.len(), 5);
+        clear(&mut objects, &[at(0., 0., 2.)], &[vec![wall]]);
         assert_eq!(ids(&objects), [0.16, 10.32, 9.9]);
     }
 }

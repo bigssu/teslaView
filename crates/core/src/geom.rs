@@ -165,7 +165,8 @@ pub struct Camera {
     pub rs_readout_s: f64,
     /// true where the pixel sees the world.
     pub mask: Vec<bool>,
-    limit: f64,
+    /// Largest angle from the optical axis at which the lens model holds.
+    pub limit: f64,
     rmax: f64,
 }
 

@@ -20,7 +20,21 @@ pub struct Tracks {
     pub total: usize,
 }
 
-/// Instants half a metre or 0.16 s apart, and every start and end of a stop.
+/// Timeline samples half a metre or 0.16 s apart, and both sides of every start and end of a stop and of every
+/// gap in the recording: a pose must not wait for the other side of a gap.
+fn instants(t: &[f64], stop: &[bool], dist: &[f64]) -> Vec<usize> {
+    let mut ix = vec![0];
+    for i in 1..t.len() {
+        let j = *ix.last().unwrap();
+        let cut = |i: usize| stop[i] != stop[i - 1] || t[i] - t[i - 1] > 0.3;
+        let border = cut(i) || i + 1 == t.len() || cut(i + 1);
+        if border || (!stop[i] && (dist[i] - dist[j] >= 0.5 || t[i] - t[j] >= 0.16)) {
+            ix.push(i);
+        }
+    }
+    ix
+}
+
 pub fn schedule(ws: &Space, inp: &Inputs) -> Result<Schedule> {
     let (t, stop) = (&inp.tl.t, &inp.stop);
     let v: Vec<f64> = inp.tl.speed.iter().map(|v| v.abs()).collect();
@@ -28,14 +42,7 @@ pub fn schedule(ws: &Space, inp: &Inputs) -> Result<Schedule> {
     for i in 1..t.len() {
         dist.push(dist[i - 1] + (t[i] - t[i - 1]) * (v[i - 1] + v[i]) * 0.5);
     }
-    let mut ix = vec![0];
-    for i in 1..t.len() {
-        let j = *ix.last().unwrap();
-        let border = stop[i] != stop[i - 1] || i + 1 == t.len() || stop[i + 1] != stop[i];
-        if border || (!stop[i] && (dist[i] - dist[j] >= 0.5 || t[i] - t[j] >= 0.16)) {
-            ix.push(i);
-        }
-    }
+    let ix = instants(t, stop, &dist);
     let frames = CAMS.iter().map(|c| Frames::load(ws, c)).collect::<Result<Vec<_>>>()?;
     let near: Vec<_> = ix.iter().map(|&i| std::array::from_fn::<_, 6, _>(|c| frames[c].nearest(t[i]))).collect();
     let s = Schedule {
@@ -158,5 +165,19 @@ impl Schedule {
             .with("stop", &[n], &stop)
             .with("distance", &[n], &self.distance)
             .save(&ws.at("work/poses/schedule.npz"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_sides_of_a_gap_are_instants() {
+        // 4 m/s at 36 Hz; a minute of recording is missing after sample 40.
+        let t: Vec<f64> = (0..80).map(|i| i as f64 / 36. + if i > 40 { 60. } else { 0. }).collect();
+        let dist: Vec<f64> = t.iter().map(|t| 4. * t).collect();
+        let ix = instants(&t, &[false; 80], &dist);
+        assert!(ix.contains(&40) && ix.contains(&41) && ix.len() < 30, "{ix:?}");
     }
 }

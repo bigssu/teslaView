@@ -1,15 +1,10 @@
 //! Splats of the standing scene from measured ranges, and their colour and opacity from what the photographs show
 //! at their place (port of stitch/v5world.py and v5sample.cpp). The road never enters.
-use crate::scene::*;
+use crate::{raster::sigmoid, scene::*};
 use anyhow::{ensure, Result};
-use ds_core::{exposure::*, geom::*, img::*, ply::*, CAMS};
+use ds_core::{exposure::*, geom::*, img::*, ply::*};
 use rayon::prelude::*;
-use serde_json::json;
 use std::collections::{hash_map::Entry, BTreeMap, HashMap};
-
-pub fn sigmoid(x: f32) -> f64 {
-    1. / (1. + (-x as f64).exp())
-}
 
 fn voxel(p: [f64; 3], pitch: f64, level: usize) -> u64 {
     p.iter().fold(level as u64, |k, v| (k << 17) + ((v / pitch).floor() as i64 + 65536) as u64)
@@ -120,7 +115,6 @@ struct Seen {
     rgb: [f32; 3],
     sharpness: f32,
     sharpest: [f32; 3],
-    foliage: f32,
     sign: f32,
     count: u32,
 }
@@ -185,7 +179,6 @@ impl View<'_> {
         if sharpness > s.sharpness {
             (s.sharpness, s.sharpest) = (sharpness, rgb);
         }
-        s.foliage += if class == VEGETATION { q } else { 0. };
         s.sign += if (5..=7).contains(&class) { q } else { 0. };
         s.count += 1;
     }
@@ -205,45 +198,35 @@ pub fn in_reach(pose: &Pose, (centre, radius): (V3, f64), reach: f64) -> bool {
 }
 
 /// Colour, opacity and size of every seed from the photographs.
-pub fn native(w: &Window, seed: Objects) -> Result<(Objects, serde_json::Value)> {
+pub fn native(w: &Window, seed: Objects) -> Result<Objects> {
     let mut objects: Objects = seed.into_par_iter().map(|(t, a)| (t, prepare(w, a))).filter(|v| !v.1.is_empty()).collect();
     let mut seen: Vec<Vec<Seen>> = objects.iter().map(|v| vec![Seen::default(); v.1.len()]).collect();
     let spheres: Vec<_> = objects.iter().map(|v| sphere(&v.1)).collect();
-    let mut views = serde_json::Map::new();
     for (c, cam) in w.cams.iter().enumerate() {
         let (spacing, reach, lens) = if c == 0 { (1.8, 205., 1.6) } else { (3.6, 100., 1.) };
         let load = |e: &Exposure| {
             let n = e.key.n;
             Ok(View { cam, shutter: w.shutter(c, e), image: w.image(c, n)?, labels: w.labels(c, n)?, ranges: w.ranges(c, e)?, lens })
         };
-        let count = in_order(w.frames(c, spacing), load, |_, v| {
+        in_order(w.frames(c, spacing), load, |_, v| {
             objects.par_iter().zip(&mut seen).zip(&spheres).for_each(|(((_, a), s), &ball)| {
                 if in_reach(&v.shutter[BANDS / 2], ball, reach) {
                     a.par_iter().zip(s).with_min_len(4096).for_each(|(a, s)| v.observe(a, s));
                 }
             })
         })?;
-        views.insert(CAMS[c].into(), count.into());
     }
-    let counters = objects
-        .par_iter_mut()
-        .zip(&seen)
-        .map(|((_, a), s)| {
-            let total = a.len();
-            let mut count = [total, 0, 0, 0, 0, 0];
-            let mut s = s.iter();
-            a.retain_mut(|a| judge(w, a, s.next().unwrap(), &mut count));
-            count[1] = a.len();
-            count[3] = total - a.len();
-            count
-        })
-        .reduce(|| [0; 6], |a, b| std::array::from_fn(|k| a[k] + b[k]));
+    objects.par_iter_mut().zip(&seen).for_each(|((_, a), s)| {
+        let mut s = s.iter();
+        a.retain_mut(|a| judge(w, a, s.next().unwrap()));
+    });
     objects.retain(|v| !v.1.is_empty());
     ensure!(!objects.is_empty(), "the photographs support no standing object");
-    Ok((objects, json!({ "views": views, "counters": counters })))
+    Ok(objects)
 }
 
-fn judge(w: &Window, a: &mut Splat, s: &Seen, count: &mut [usize; 6]) -> bool {
+/// Update a splat from its evidence. Returns whether it stays.
+fn judge(w: &Window, a: &mut Splat, s: &Seen) -> bool {
     let f = w.space.at(a[0] as f64, a[1] as f64);
     let (aside, height) = (w.aside(a[0] as f64, a[1] as f64), a[2] as f64 - f.ground as f64);
     let (alpha, weight) = (sigmoid(a[9]), s.weight as f64);
@@ -278,8 +261,5 @@ fn judge(w: &Window, a: &mut Splat, s: &Seen, count: &mut [usize; 6]) -> bool {
     let (floor, cap) = ((0.012 + 0.0007 * aside).min(0.11), (0.105 + 0.007 * aside).min(1.10));
     (10..12).for_each(|k| a[k] = a[k].clamp(floor.ln() as f32, cap.ln() as f32));
     a[12] = a[12].min((cap * 0.45).ln() as f32);
-    count[2] += reliable as usize;
-    count[4] += (keep && alpha > 0.8) as usize;
-    count[5] += (reliable && s.foliage as f64 > 0.35 * weight) as usize;
     keep
 }

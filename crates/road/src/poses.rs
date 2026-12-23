@@ -251,13 +251,13 @@ pub fn write(x: &Context, name: &str, poses: &[Pose], ride: &Ride, f: &[Corr], p
     let (n, t, stop) = (poses.len(), &x.inp.tl.t, &x.inp.stop);
     let mut times: Vec<f64> = pairs.iter().filter(|p| !p.hold).map(|p| x.s.t[p.a.k]).collect();
     times.sort_by(f64::total_cmp);
-    // Pose, road pitch and roll, then pitch, roll and height of the body over the road.
-    let mut rows: Vec<(Pose, [f64; 5])> = (0..n)
+    // Pose, road pitch and roll, then pitch and height of the body over the road.
+    let mut rows: Vec<(Pose, [f64; 4])> = (0..n)
         .map(|i| {
             let (rp, ro) = (ride.pitch[i], ride.roll[i]);
             let up = poses[i].r.tr_mul(&normal(angles(&poses[i].r)[0], rp, ro));
             let h = f[i][2] + (poses[i].p.z - ride.poses[i].p.z) * rp.cos() * ro.cos();
-            (poses[i], [rp, ro, up.x.clamp(-1., 1.).asin(), up.y.atan2(up.z), h])
+            (poses[i], [rp, ro, up.x.clamp(-1., 1.).asin(), h])
         })
         .collect();
     for (a, b) in runs(stop) {
@@ -265,21 +265,16 @@ pub fn write(x: &Context, name: &str, poses: &[Pose], ride: &Ride, f: &[Corr], p
         rows[a..=b].fill(first);
     }
     let mut z = Npz::open(&x.ws.at(format!("poses/{name}_v1.npz")))?;
-    let (mut flag, mut sigma, mut seen) = (z.i64("quality_flag")?, z.f64("sigma_rot")?, vec![]);
-    ensure!(flag.len() == n, "poses/{name}_v1.npz does not match the timeline");
+    let mut sigma = z.f64("sigma_rot")?;
+    ensure!(sigma.len() == n, "poses/{name}_v1.npz does not match the timeline");
     for i in 0..n {
         let near = times.partition_point(|v| *v <= t[i]) - times.partition_point(|v| *v < t[i] - 0.35);
-        let near = if stop[i] { 0 } else { near };
-        // 8: moving, but hardly any road patches support the attitude.
-        let weak = near < 4 && !stop[i];
-        flag[i] |= if weak { 8 } else { 0 };
-        sigma[i] = sigma[i].max(if weak { 0.009 } else { 0.002 });
-        seen.push(near as i32);
+        // Moving, but hardly any road patches support the attitude.
+        sigma[i] = sigma[i].max(if near < 4 && !stop[i] { 0.009 } else { 0.002 });
     }
     let flat: Vec<f64> = rows.iter().flat_map(|r| r.0.rows().concat()).collect();
-    z = z.with("T_world_ego", &[n, 4, 4], &flat).with("sigma_rot", &[n], &sigma).with("n_road_pairs", &[n], &seen);
-    z = z.with("quality_flag", &[n], &flag.iter().map(|v| *v as u8).collect::<Vec<_>>());
-    for (k, name) in ["road_pitch", "road_roll", "susp_pitch", "susp_roll", "susp_heave"].iter().enumerate() {
+    z = z.with("T_world_ego", &[n, 4, 4], &flat).with("sigma_rot", &[n], &sigma);
+    for (k, name) in ["road_pitch", "road_roll", "susp_pitch", "susp_heave"].iter().enumerate() {
         z = z.with(name, &[n], &rows.iter().map(|r| r.1[k]).collect::<Vec<_>>());
     }
     z.save(&x.ws.at(format!("poses/{name}.npz")))

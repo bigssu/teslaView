@@ -9,7 +9,7 @@ mod photo;
 mod poses;
 mod tile;
 
-pub use ground::{drive_json, ground};
+pub use ground::ground;
 pub use photo::photo;
 
 use anyhow::{ensure, Context as _, Result};
@@ -44,15 +44,8 @@ fn pick(n: usize, max: usize) -> Vec<usize> {
 pub fn road(ws: &Space) -> Result<()> {
     let rig = Rig::load(&ws.at("calib/rig.json"))?;
     let (inp, s) = (Inputs::load(ws)?, Schedule::load(ws)?);
-    let pairs = pairs::build(ws, &cameras(&rig)?, &inp, &s)?;
-    pairs::save(ws, &pairs)?;
-    refine(ws, &pairs)
-}
-
-/// The part of `road` after matching.
-pub fn refine(ws: &Space, pairs: &[pairs::Pair]) -> Result<()> {
-    let rig = Rig::load(&ws.at("calib/rig.json"))?;
-    let x = fit::Context::new(ws, cameras(&rig)?, Inputs::load(ws)?, Schedule::load(ws)?);
+    let pairs = &pairs::build(ws, &cameras(&rig)?, &inp, &s)?;
+    let x = fit::Context::new(ws, cameras(&rig)?, inp, s);
     let (used, sample): (Vec<_>, _) = (pairs.iter().filter(|p| !p.hold).collect(), x.sample(pairs));
     let (whole, live) = rayon::join(|| fit::batch(&x, &sample), || fit::causal(&x, &used));
     let (whole, (live, lag)) = (whole?, live?);
@@ -71,9 +64,11 @@ pub fn refine(ws: &Space, pairs: &[pairs::Pair]) -> Result<()> {
     Ok(())
 }
 
-/// Held-out patches must survive the way to the road and back in every camera.
+/// Held-out patches must survive the way to the road and back in every camera. At night a side camera may see no
+/// lit road at all: it then keeps its neutral exposure.
 fn check(cams: &[&Camera], s: &Schedule, tr: &Trajectory, pairs: &[pairs::Pair]) -> Result<()> {
     ensure!(tr.poses.iter().all(|p| (p.r.determinant() - 1.).abs() < 1e-8 && p.p.iter().all(|v| v.is_finite())), "invalid poses");
+    let mut dark = vec![];
     for (c, cam) in cams.iter().enumerate() {
         let held: Vec<_> = pairs.iter().filter(|p| p.hold && p.a.c == c).map(|p| p.a).collect();
         let worst = held
@@ -86,10 +81,17 @@ fn check(cams: &[&Camera], s: &Schedule, tr: &Trajectory, pairs: &[pairs::Pair])
                 let (back, seen, _) = RoadView::new(cam, tr, t).project(g.xy(), 12.);
                 (ok && seen).then(|| (back - uv).norm())
             })
-            .reduce(f64::max)
-            .with_context(|| format!("camera {} matched no road patches", cam.name))?;
+            .reduce(f64::max);
+        let Some(worst) = worst else {
+            dark.push(&cam.name[..]);
+            continue;
+        };
         ensure!(worst < 0.15, "camera {}: road transfer is off by {worst:.2} px", cam.name);
     }
+    if !dark.is_empty() {
+        println!("no road patches in {}", dark.join(", "));
+    }
+    ensure!(!dark.contains(&"front") && dark.len() <= 2, "too little road recognised in {}", dark.join(", "));
     Ok(())
 }
 

@@ -1,4 +1,4 @@
-//! stage <workspace> <road|refine|photo|ground>: run one stage without the runner.
+//! stage <workspace> <road|photo|ground>: run one stage without the runner.
 use ds_core::drive::Space;
 fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().collect();
@@ -6,8 +6,6 @@ fn main() -> anyhow::Result<()> {
     let t = std::time::Instant::now();
     match a[2].as_str() {
         "road" => ds_road::road(&ws)?,
-        // The rest of `road` on the patches in work/road/pairs.npy.
-        "refine" => ds_road::refine(&ws, &ds_road::pairs::load(&ws)?)?,
         "photo" => ds_road::photo(&ws)?,
         "ground" => ds_road::ground(&ws)?,
         s => anyhow::bail!("unknown stage {s}"),

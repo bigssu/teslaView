@@ -28,7 +28,6 @@ use std::{
 pub const ROAD: u8 = 0;
 pub const SIDEWALK: u8 = 1;
 pub const BUILDING: u8 = 2;
-pub const VEGETATION: u8 = 8;
 pub const TERRAIN: u8 = 9;
 pub const SKY: u8 = 10;
 const UNKNOWN: u8 = 255;
@@ -241,19 +240,18 @@ impl<'a> Window<'a> {
         fs::copy(self.ws.at("scene/live-v4/sky.jpg"), dir.join("sky.jpg")).context("copy scene/live-v4/sky.jpg")?;
         let mut rest = self.map.rest.clone();
         rest.insert("sky".into(), "sky.jpg".into());
-        rest.insert("slice_s".into(), serde_json::json!(self.span));
         write_json_pretty(&dir.join("map.json"), &SceneMap { t_end: self.map.t_end, tiles, rest })
     }
 }
 
 /// Load exposures side by side and use them one after the other, a few in memory at a time.
-pub fn in_order<'a, T: Send>(all: impl Iterator<Item = &'a Exposure>, load: impl Fn(&Exposure) -> Result<T> + Sync, mut done: impl FnMut(&Exposure, T)) -> Result<usize> {
+pub fn in_order<'a, T: Send>(all: impl Iterator<Item = &'a Exposure>, load: impl Fn(&Exposure) -> Result<T> + Sync, mut done: impl FnMut(&Exposure, T)) -> Result<()> {
     let all: Vec<_> = all.collect();
     for some in all.chunks(8) {
         let loaded = some.par_iter().map(|e| load(e)).collect::<Result<Vec<_>>>()?;
         some.iter().zip(loaded).for_each(|(e, v)| done(e, v));
     }
-    Ok(all.len())
+    Ok(())
 }
 
 /// Exposures at least `spacing` metres of travel after the one taken before.

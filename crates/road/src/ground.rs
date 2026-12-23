@@ -54,16 +54,6 @@ fn gap(p: V2, ix: i32, iy: i32) -> f64 {
     d(p.x, ix).hypot(d(p.y, iy))
 }
 
-/// Largest angle from the optical axis at which the lens model holds.
-fn lens_limit(cam: &Camera) -> f64 {
-    let (mut lo, mut hi) = (0., std::f64::consts::PI);
-    for _ in 0..60 {
-        let m: f64 = (lo + hi) / 2.;
-        if cam.project_raw(V3::new(m.sin(), 0., m.cos())).is_some() { lo = m } else { hi = m }
-    }
-    hi
-}
-
 impl Layer {
     fn new(ws: &Space, cams: &[&Camera], s: &Packets, live: bool) -> Result<(Self, Vec<(V2, V2)>)> {
         let (name, pose, photo) = if live { ("live", "ego_causal", "live-v2") } else { ("stitched", "ego", "stitched") };
@@ -78,7 +68,7 @@ impl Layer {
         let mid: Vec<_> = s.t.iter().map(|t| tr.world_ego(*t)).collect();
         let yaw = unwrap(&mid.iter().map(|p| p.r[(1, 0)].atan2(p.r[(0, 0)])).collect::<Vec<_>>());
         let step: Vec<f64> = (0..n).map(|j| (sp[j] - sp[j.saturating_sub(1)]).abs()).collect();
-        let limits: Vec<f64> = cams.iter().map(|c| lens_limit(c)).collect();
+        let limits: Vec<f64> = cams.iter().map(|c| c.limit).collect();
         let exposures = (0..n)
             .map(|k| {
                 // Near the car the pitch of the body matters: take its recent changes.
@@ -229,10 +219,8 @@ pub fn ground(ws: &Space) -> Result<()> {
     let rig = Rig::load(&ws.at("calib/rig.json"))?;
     let cams = cameras(&rig)?;
     let mut s = Packets::load(ws)?;
-    let original: Vec<i64> = s.ns.iter().flatten().map(|v| *v as i64).collect();
     prefer_masked(ws, &cams, &mut s)?;
     let n = s.t.len();
-    s.npz().with("original_ns", &[n, 6], &original).save(&ws.at("maps/ground-v2/schedule.npz"))?;
     let (layers, ways): (Vec<_>, Vec<_>) = [true, false].iter().map(|l| Layer::new(ws, &cams, &s, *l)).collect::<Result<Vec<_>>>()?.into_iter().unzip();
     let jobs: Vec<Job> = ways.iter().enumerate().flat_map(|(i, w)| plan(i, w)).collect();
     for l in &layers {
@@ -370,7 +358,7 @@ pub fn ground(ws: &Space) -> Result<()> {
 }
 
 /// Write `<scene>/drive.json`: telemetry and the poses of a trajectory file for the viewer.
-pub fn drive_json(ws: &Space, scene: &str, poses: &str) -> Result<()> {
+fn drive_json(ws: &Space, scene: &str, poses: &str) -> Result<()> {
     let z = Npz::open(&ws.at("data/drive/timeline.npz"))?;
     let meta: Meta = ds_core::util::read_json(&ws.at("data/drive/meta.json"))?;
     let tr = Trajectory::load(&ws.at(poses))?;

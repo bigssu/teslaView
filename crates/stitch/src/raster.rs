@@ -105,8 +105,8 @@ struct Shape {
 /// Fixed geometry of the splats.
 pub struct Shapes(Vec<Shape>);
 
-pub fn sigmoid(x: f64) -> f64 {
-    1. / (1. + (-x).exp())
+pub fn sigmoid(x: impl Into<f64>) -> f64 {
+    1. / (1. + (-x.into()).exp())
 }
 
 /// World covariance axes (columns: unit axis times sigma) of a splat.

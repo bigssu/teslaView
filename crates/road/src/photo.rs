@@ -372,7 +372,10 @@ fn live(cams: &[&Camera], s: &Packets, o: &Observations) -> Result<Photometry> {
     for m in 1..n {
         let mut prev = gain[m - 1];
         let since = s.t[m] - fitted;
-        if ends[m] >= 150 && since > if s.ds[m] < 160. { 1.25 } else { 3. } && (!s.still[m] || since > 12.) {
+        // shortcut: on a route with loops each fit costs more than the last, so long drives refit less often; keep the
+        // factorised past instead if drives beyond 10 minutes matter.
+        let wait = if s.ds[m] < 160. { 1.25 } else { 3f64.max(0.03 * (s.t[m] - s.t[0])) };
+        if ends[m] >= 150 && since > wait && (!s.still[m] || since > 12.) {
             // A long stop repeats the same picture: thin it out.
             let past: Vec<[usize; 2]> = pairs[..ends[m]].iter().copied().filter(|p| !s.still[o.m[p[0]].k as usize] || o.m[p[0]].k % 8 == 0).collect();
             let used: Vec<[usize; 2]> = past.iter().copied().step_by((past.len() / 38_000).max(1)).collect();
@@ -427,12 +430,12 @@ fn live(cams: &[&Camera], s: &Packets, o: &Observations) -> Result<Photometry> {
 
 /// Gains that also give every camera the same slowly varying road brightness and tint: the median
 /// over cameras of the uncorrected road, so no camera with many samples dominates.
-fn tone(s: &Packets, o: &Observations, p: &Photometry) -> (Vec<[[f64; 3]; 6]>, Vec<[f64; 3]>) {
+fn tone(s: &Packets, o: &Observations, p: &Photometry) -> Vec<[[f64; 3]; 6]> {
     let mid = |v: &[[f64; 3]]| -> [f64; 3] { std::array::from_fn(|q| median(&v.iter().map(|v| v[q]).collect::<Vec<_>>())) };
     let mut seen: Vec<[Vec<usize>; 6]> = vec![Default::default(); s.t.len()];
     o.m.iter().enumerate().for_each(|(i, m)| seen[m.k as usize][m.c as usize].push(i));
     let (mut anchor, mut corr, mut old) = (None, [[0.; 3]; 6], -2.);
-    let (mut gain, mut gauge) = (p.gain.clone(), vec![]);
+    let mut gain = p.gain.clone();
     for (k, &t) in s.t.iter().enumerate() {
         let mut views = vec![];
         for (c, v) in seen[k].iter().enumerate().filter(|(_, v)| v.len() >= 4) {
@@ -472,9 +475,8 @@ fn tone(s: &Packets, o: &Observations, p: &Photometry) -> (Vec<[[f64; 3]; 6]>, V
         if k > 0 {
             (0..18).for_each(|i| gain[k][i / 3][i % 3] += corr[i / 3][i % 3]);
         }
-        gauge.push(anchor.unwrap_or([0.; 3]));
     }
-    (gain, gauge)
+    gain
 }
 
 /// Exposure model for past pictures only (`photo/live-v2.npz`) and for the whole drive
@@ -495,14 +497,12 @@ pub fn photo(ws: &Space) -> Result<()> {
     let live = live(&cams, &s, &past)?;
     live.save(ws, "live-v2")?;
     // Both use the colours collected with the live trajectory, which see the same pictures.
-    let ((a, gauge), (b, _)) = (tone(&s, &past, &live), tone(&s, &past, &stitched));
+    let (a, b) = (tone(&s, &past, &live), tone(&s, &past, &stitched));
     let n = s.t.len();
     let f = |v: &[[[f64; 3]; 6]]| v.as_flattened().as_flattened().iter().map(|v| *v as f32).collect::<Vec<_>>();
     Npz::default()
         .with("live", &[n, 6, 3], &f(&a))
         .with("stitched", &[n, 6, 3], &f(&b))
-        .with("gauge", &[n, 3], gauge.as_flattened())
-        .with("t", &[n], &s.t)
         .save(&ws.at("photo/ground-v2-tone.npz"))
 }
 

@@ -22,34 +22,21 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 /// Standing scene of one window, as a scene directory in `work/run/fit`.
 pub fn fit(ws: &Space) -> Result<()> {
-    fit_watched(ws, 1600, |_, _| Ok(()))
-}
-
-/// `fit` with another number of updates, showing the object splats after each step.
-#[doc(hidden)]
-pub fn fit_watched(ws: &Space, updates: usize, mut watch: impl FnMut(&str, &Objects) -> Result<()>) -> Result<()> {
     let w = Window::load(ws)?;
-    let seeds = seed::seed(&w)?;
-    watch("seed", &seeds)?;
-    let (mut objects, capacity) = seed::native(&w, seeds)?;
-    watch("native", &objects)?;
-    let fitted = appearance::fit(&w, updates, &mut objects)?;
-    watch("fit", &objects)?;
+    let mut objects = seed::native(&w, seed::seed(&w)?)?;
+    appearance::fit(&w, &mut objects)?;
 
     let (columns, mut walls) = structures::find(&w)?;
-    let removed = structures::clear(&mut objects, &columns, &walls);
     let mut accepted = visibility::guard(&w, &walls)?.into_iter();
-    let planes = walls.len();
+    let found = walls.len();
     walls.retain(|_| accepted.next().unwrap());
-    let installed = json!({"thin": columns.len(), "wall": walls.iter().map(Vec::len).sum::<usize>(), "planes": [walls.len(), planes], "old_removed": removed});
+    println!("{} splats of columns, {} of {found} walls", columns.len(), walls.len());
+    // Only what is really installed takes the place of older splats.
+    structures::clear(&mut objects, &columns, &walls);
     objects.extend(w.group(columns, "columns"));
     objects.extend(w.group(walls.concat(), "facade"));
-    watch("final", &objects)?;
-
-    let seen = visibility::clean(&w, &mut objects)?;
-    w.write(&ws.at("work/run/fit"), &objects)?;
-    let recipe = json!({"recipe": "v5-native-auto", "capacity": capacity, "fit": fitted, "installed": installed, "visibility": seen});
-    write_json_pretty(&ws.at("work/run/recipe.json"), &recipe)
+    visibility::clean(&w, &mut objects)?;
+    w.write(&ws.at("work/run/fit"), &objects)
 }
 
 /// Hard link where the file system allows, else copy. Only for ground tiles, which no stage rewrites in place.
@@ -67,6 +54,20 @@ fn copy(src: &Path, dst: &Path) -> Result<()> {
         let e = e?;
         copy(&e.path(), &dst.join(e.file_name()))
     })
+}
+
+/// One tile as several windows (index and splats) see it: each splat from the window whose route passes nearest.
+fn share(parts: Vec<(usize, Vec<Splat>)>, routes: &[KdTree<2>]) -> Vec<Splat> {
+    let of: Vec<usize> = parts.iter().map(|p| p.0).collect();
+    let nearest = |a: &Splat| {
+        let d = |i: usize| routes[i].nearest(&[a[0] as f64, a[1] as f64]).0;
+        of.iter().copied().min_by(|&i, &j| d(i).total_cmp(&d(j))).unwrap()
+    };
+    let mut all = vec![];
+    for (i, a) in parts {
+        all.par_extend(a.into_par_iter().filter(|a| of.len() == 1 || nearest(a) == i));
+    }
+    all
 }
 
 /// Join the finished windows (in time order) into one scene directory `out`, which must not exist: ground and
@@ -117,16 +118,10 @@ pub fn merge(base: &Space, windows: &[(Space, [f64; 2])], out: &Path) -> Result<
     map.tiles.retain(|t| t.layer == "ground");
     map.tiles.iter().try_for_each(|t| link(&ground.join(&t.file), &out.join(&t.file)))?;
     for entries in banks.into_values() {
-        let mut all: Vec<Splat> = vec![];
-        for (i, t) in &entries {
-            let a = ply::read(&windows[*i].0.at(format!("work/run/fit/{}", t.file)))?;
-            let alive = ds_movers::box_clear(&a, &movers);
-            let nearest = |a: &Splat| {
-                let d = |i: usize| routes[i].nearest(&[a[0] as f64, a[1] as f64]).0;
-                entries.iter().map(|e| e.0).min_by(|&i, &j| d(i).total_cmp(&d(j))).unwrap()
-            };
-            all.par_extend(a.into_par_iter().zip(alive).filter(|(a, alive)| *alive && (entries.len() == 1 || nearest(a) == *i)).map(|v| v.0));
-        }
+        let read = |(i, t): &(usize, Tile)| Ok((*i, ply::read(&windows[*i].0.at(format!("work/run/fit/{}", t.file)))?));
+        let mut all = share(entries.iter().map(read).collect::<Result<_>>()?, &routes);
+        let mut clear = ds_movers::box_clear(&all, &movers).into_iter();
+        all.retain(|_| clear.next().unwrap());
         if all.is_empty() {
             continue;
         }
@@ -137,6 +132,25 @@ pub fn merge(base: &Space, windows: &[(Space, [f64; 2])], out: &Path) -> Result<
         map.tiles.push(t);
     }
     map.rest.insert("sky".into(), "sky.jpg".into());
-    map.rest.insert("windows".into(), json!(windows.iter().map(|w| w.1).collect::<Vec<_>>()));
     write_json(&out.join("map.json"), &map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_tile_takes_each_splat_once() {
+        // The first window drives along x = 0, the second along x = 10; both saw both splats.
+        let routes = [0., 10.].map(|x| KdTree::new((0..5).map(|y| [x, y as f64]).collect()));
+        let at = |x: f32, from: f32| {
+            let mut a: Splat = [0.; 24];
+            (a[0], a[17]) = (x, from);
+            a
+        };
+        let parts = vec![(0, vec![at(1., 0.), at(9., 0.)]), (1, vec![at(1., 1.), at(9., 1.)])];
+        let all: Vec<_> = share(parts, &routes).iter().map(|a| (a[0], a[17])).collect();
+        assert_eq!(all, [(1., 0.), (9., 1.)]);
+        assert_eq!(share(vec![(1, vec![at(1., 1.)])], &routes).len(), 1);
+    }
 }
