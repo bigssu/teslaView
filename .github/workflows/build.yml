@@ -5,12 +5,16 @@ on:
     tags: ["v*"]
   pull_request:
 permissions:
-  contents: write # attaches the package to a tag's release
+  contents: read
 jobs:
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+      # Finished stages are kept per version: a release under an old number would keep old results.
+      - if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --release --workspace --locked
@@ -32,7 +36,17 @@ jobs:
         with:
           name: dashsplat-windows-x64
           path: dashsplat-windows-x64.zip
-      - if: startsWith(github.ref, 'refs/tags/v')
-        run: gh release create "$env:GITHUB_REF_NAME" dashsplat-windows-x64.zip --generate-notes
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: dashsplat-windows-x64
+      - run: gh release create "$GITHUB_REF_NAME" dashsplat-windows-x64.zip --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

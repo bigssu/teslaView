@@ -50,15 +50,24 @@ pub fn calibrate(ws: &Space, store: &Path) -> Result<()> {
             "too little driving to calibrate the cameras: only {} usable instants. Start with a drive of about two minutes with some turns",
             s.train.len()
         );
-        masks::write(ws, &store.join("masks"), &meta)?;
-        let rig = fit(ws, store, &meta, &s)?;
-        let new = check::check(ws, store, &rig, &s)?;
-        write_json_pretty(&ws.at("work/calib/check.json"), &new)?;
-        if let Some(px) = new.pooled_px.filter(|v| *v > LIMIT) {
-            bail!("the calibration misses held-out landmarks by {px:.1} px; try another drive");
+        let made = masks::write(ws, &store.join("masks"), &meta)?;
+        let result = fit(ws, store, &meta, &s).and_then(|rig| {
+            let new = check::check(ws, store, &rig, &s)?;
+            write_json_pretty(&ws.at("work/calib/check.json"), &new)?;
+            match new.pooled_px {
+                Some(px) if px <= LIMIT => Ok((rig, new)),
+                Some(px) => bail!("the calibration misses held-out landmarks by {px:.1} px; try another drive"),
+                None => bail!("too little to see on the straight parts to check the calibration; try another drive, in daylight"),
+            }
+        });
+        if result.is_err() {
+            // A drive that cannot calibrate the cameras must not leave its masks to the next one.
+            made.iter().try_for_each(fs::remove_file)?;
         }
-        write_json_pretty(&store.join("rig.json"), &rig)?;
+        let (rig, new) = result?;
+        // The rig last: it marks a complete calibration.
         write_json_pretty(&store.join("check.json"), &new)?;
+        write_json_pretty(&store.join("rig.json"), &rig)?;
         (rig, new)
     };
     check.warnings.iter().for_each(|w| println!("calibration: {w}"));

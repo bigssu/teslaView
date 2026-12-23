@@ -31,9 +31,7 @@ pub struct Inventory {
     pub seq0: i64,
     pub fps: f64,
     pub sizes: BTreeMap<String, [usize; 2]>,
-    pub counts: BTreeMap<String, usize>,
     pub duration_s: f64,
-    pub stationary: Vec<[f64; 2]>,
     pub moving: Vec<[f64; 2]>,
     /// Overlapping processing windows of at most 24 s.
     pub windows: Vec<[f64; 2]>,
@@ -59,6 +57,55 @@ fn mp4s(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// Clip name and camera of a dashcam file.
+fn camera(p: &Path) -> Option<(&str, &str)> {
+    p.file_stem()?.to_str()?.rsplit_once('-').filter(|(_, c)| CAMS.contains(c))
+}
+
+/// The camera files below a folder.
+pub fn footage(source: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = vec![];
+    mp4s(source, &mut files)?;
+    files.sort();
+    let (files, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| camera(p).is_some());
+    if !other.is_empty() {
+        eprintln!("ignoring {} other video files, e.g. {}", other.len(), other[0].display());
+    }
+    ensure!(!files.is_empty(), "no Tesla <timestamp>-<camera>.mp4 clips in {}", source.display());
+    Ok(files)
+}
+
+/// Speed along the car's heading: negative in reverse, whichever sign the car reports.
+/// Telemetry leaves out zeros, so a car without a speed stands still.
+fn speed(s: &Sei) -> f64 {
+    let v = s.speed.unwrap_or(0.);
+    if s.gear == Some(2.) { -v.abs() } else { v }
+}
+
+/// Moving parts of `clock` (time, speed) within [a, b], and the windows they are processed in.
+/// Breaks at missing telemetry and at stops; short halts stay in.
+fn split(clock: &[(f64, f64)], [a, b]: [f64; 2]) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
+    let (mut spans, mut windows) = (vec![], vec![]);
+    let go: Vec<f64> = clock.iter().filter(|r| r.1.abs() >= 0.1).map(|r| r.0).collect();
+    for run in go.chunk_by(|p, q| q - p <= 0.5) {
+        let (lo, hi) = (run[0].max(a), run[run.len() - 1].min(b));
+        if hi - lo < 0.3 {
+            continue;
+        }
+        spans.push([lo, hi]);
+        let mut s = lo;
+        while s < hi {
+            let e = (s + 24.).min(hi);
+            windows.push([s, e]);
+            if e >= hi {
+                break;
+            }
+            s = e - 3.;
+        }
+    }
+    (spans, windows)
+}
+
 struct Packet {
     pts: i64,
     sei: Option<Sei>,
@@ -78,29 +125,17 @@ fn packets(p: &Path) -> Result<(mp4::Track, Vec<Packet>)> {
     Ok((t, v))
 }
 
-/// Validate the footage and split its moving parts into windows. `sizes` comes from a stored rig.
-pub fn inventory(source: &Path, bounds: Option<[f64; 2]>, sizes: Option<&BTreeMap<String, [usize; 2]>>) -> Result<Inventory> {
-    let mut files = vec![];
-    mp4s(source, &mut files)?;
-    files.sort();
+/// Validate the `footage` and split its moving parts into windows.
+pub fn inventory(files: &[PathBuf], bounds: Option<[f64; 2]>) -> Result<Inventory> {
     let mut groups: BTreeMap<String, BTreeMap<String, PathBuf>> = BTreeMap::new();
-    let mut other = vec![];
     for p in files {
-        let stem = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let Some((name, cam)) = stem.rsplit_once('-').filter(|(_, c)| CAMS.contains(c)) else {
-            other.push(p);
-            continue;
-        };
-        if let Some(old) = groups.entry(name.into()).or_default().insert(cam.into(), dunce(&p)?) {
+        let (name, cam) = camera(p).context("not a dashcam file")?;
+        if let Some(old) = groups.entry(name.into()).or_default().insert(cam.into(), dunce(p)?) {
             bail!("the same exposures appear twice: {} and {}", p.display(), old.display());
         }
     }
-    if !other.is_empty() {
-        eprintln!("ignoring {} other video files, e.g. {}", other.len(), other[0].display());
-    }
-    ensure!(!groups.is_empty(), "no Tesla <timestamp>-<camera>.mp4 clips in {}", source.display());
 
-    let mut sizes = sizes.cloned().unwrap_or_default();
+    let mut sizes = BTreeMap::new();
     let mut counts: BTreeMap<String, usize> = CAMS.iter().map(|c| (c.to_string(), 0)).collect();
     let (mut clips, mut clock) = (vec![], vec![]);
     let (mut span, mut seconds) = (0., 0.);
@@ -112,7 +147,7 @@ pub fn inventory(source: &Path, bounds: Option<[f64; 2]>, sizes: Option<&BTreeMa
             let h: Vec<_> = paths.iter().map(|(c, p)| (c, s.spawn(move || packets(p)))).collect();
             h.into_iter().map(|(c, h)| (c.clone(), h.join().unwrap())).collect()
         });
-        let mut seq = [0, 0];
+        let mut seq = None;
         for (c, r) in read {
             let (t, v) = r?;
             let size = *sizes.entry(c.clone()).or_insert([t.width, t.height]);
@@ -123,19 +158,21 @@ pub fn inventory(source: &Path, bounds: Option<[f64; 2]>, sizes: Option<&BTreeMa
             }
             let rec: Vec<(i64, f64, f64)> = v
                 .iter()
-                .filter_map(|p| p.sei.and_then(|s| Some((s.seq, p.pts as f64 / t.timescale as f64, s.speed.filter(|_| s.lat.is_some())?))))
+                .filter_map(|p| p.sei.filter(|s| s.lat.is_some()).map(|s| (s.seq, p.pts as f64 / t.timescale as f64, speed(&s))))
                 .collect();
-            let (Some(a), Some(b)) = (rec.first(), rec.last()) else {
-                bail!("clip {name} has no Tesla telemetry (needs vehicle firmware 2025.44.25 or later, and driving footage)")
-            };
+            let [a, .., b] = rec[..] else { continue };
             ensure!(b.1 > a.1, "clip {name}: unusable telemetry clock");
             span += (b.0 - a.0) as f64;
             seconds += b.1 - a.1;
-            seq = [a.0, b.0];
+            seq = Some([a.0, b.0]);
             clock.extend(rec.iter().map(|r| (r.0, r.2)));
         }
-        clips.push(Clip { name, paths, starts, seq });
+        match seq {
+            Some(seq) => clips.push(Clip { name, paths, starts, seq }),
+            None => eprintln!("clip {name} has no telemetry and is left out"),
+        }
     }
+    ensure!(!clips.is_empty(), "no clip has Tesla telemetry (needs vehicle firmware 2025.44.25 or later, and clips that are not encrypted)");
     let fps = span / seconds;
     clock.sort_by_key(|r| r.0);
     ensure!(
@@ -145,40 +182,16 @@ pub fn inventory(source: &Path, bounds: Option<[f64; 2]>, sizes: Option<&BTreeMa
         "the telemetry clock restarts or repeats: process each drive separately"
     );
     let zero = clock[0].0;
-    let t: Vec<f64> = clock.iter().map(|r| (r.0 - zero) as f64 / fps).collect();
-    let last = t[t.len() - 1];
+    let clock: Vec<(f64, f64)> = clock.iter().map(|r| ((r.0 - zero) as f64 / fps, r.1)).collect();
+    let last = clock[clock.len() - 1].0;
     let [a, b] = bounds.unwrap_or([0., last]);
     ensure!(0. <= a && a < b && b <= last + 1. / fps, "window {a}..{b} s is outside the recording 0..{last:.3} s");
 
-    // Break at missing telemetry and parked intervals; keep short slowdowns.
-    let moving: Vec<bool> = clock.iter().map(|r| r.1.abs() >= 0.1).collect();
-    let mut cut = vec![0];
-    cut.extend((1..t.len()).filter(|&i| moving[i] != moving[i - 1] || t[i] - t[i - 1] > 0.5));
-    cut.push(t.len());
-    let (mut spans, mut stops, mut windows) = (vec![], vec![], vec![]);
-    for w in cut.windows(2) {
-        let (lo, hi) = (t[w[0]], t[w[1] - 1]);
-        if !moving[w[0]] {
-            stops.push([lo, hi]);
-            continue;
-        }
-        let (lo, hi) = (lo.max(a), hi.min(b));
-        if hi - lo < 0.3 {
-            continue;
-        }
-        spans.push([lo, hi]);
-        let mut s = lo;
-        while s < hi {
-            let e = (s + 24.).min(hi);
-            windows.push([s, e]);
-            if e >= hi {
-                break;
-            }
-            s = e - 3.;
-        }
-    }
+    let (moving, windows) = split(&clock, [a, b]);
     ensure!(!windows.is_empty(), "the car does not move in the requested window");
-    Ok(Inventory { clips, seq0: zero, fps, sizes, counts, duration_s: last, stationary: stops, moving: spans, windows, window: [a, b] })
+    // Minutes of parking before and after the drive are not decoded.
+    let window = [a.max(moving[0][0] - 1.), b.min(moving[moving.len() - 1][1] + 1.)];
+    Ok(Inventory { clips, seq0: zero, fps, sizes, duration_s: last, moving, windows, window })
 }
 
 /// Absolute path without the Windows \\?\ prefix, which FFmpeg does not accept everywhere.
@@ -356,7 +369,7 @@ pub fn ingest(root: &Path, inv: &Inventory, tools: &Tools) -> Result<()> {
     let g = |f: fn(&Sei) -> Option<f64>| -> Vec<f64> { front.iter().map(|r| f(&r.sei).unwrap_or(0.)).collect() };
     let seq: Vec<i64> = front.iter().map(|r| r.sei.seq).collect();
     let t: Vec<f64> = seq.iter().map(|s| (s - inv.seq0) as f64 / inv.fps).collect();
-    let (speed, lat, lon) = (g(|s| s.speed), g(|s| s.lat), g(|s| s.lon));
+    let (speed, lat, lon) = (g(|s| Some(speed(s))), g(|s| s.lat), g(|s| s.lon));
     let heading = unwrap(&g(|s| s.heading).iter().map(|v| v.to_radians()).collect::<Vec<_>>());
     let n = t.len();
     let (mut x, mut y, mut distance) = (vec![0.; n], vec![0.; n], 0.);
@@ -365,7 +378,7 @@ pub fn ingest(root: &Path, inv: &Inventory, tools: &Tools) -> Result<()> {
         let h = (heading[i] + heading[i - 1]) / 2.;
         x[i] = x[i - 1] + d * h.sin();
         y[i] = y[i - 1] + d * h.cos();
-        distance += d;
+        distance += d.abs();
     }
     let yaw: Vec<f64> = heading.iter().map(|h| std::f64::consts::FRAC_PI_2 - h).collect();
     let r = 6378137.0;
@@ -404,7 +417,7 @@ pub fn ingest(root: &Path, inv: &Inventory, tools: &Tools) -> Result<()> {
 fn seq_offsets(front: &[&Raw], raw: &BTreeMap<&str, Vec<Raw>>) -> Result<BTreeMap<String, f64>> {
     let key = |s: &Sei| [s.lat, s.lon, s.speed, s.heading, s.ax].map(|v| v.map(f64::to_bits));
     let mut seen: HashMap<_, Vec<i64>> = HashMap::new();
-    for r in front.iter().filter(|r| r.sei.speed.unwrap_or(0.) > 1.) {
+    for r in front.iter().filter(|r| r.sei.speed.unwrap_or(0.).abs() > 1.) {
         seen.entry(key(&r.sei)).or_default().push(r.sei.seq);
     }
     let mut out = BTreeMap::from([("front".to_string(), 0.)]);
@@ -421,4 +434,34 @@ fn seq_offsets(front: &[&Raw], raw: &BTreeMap<&str, Vec<Raw>>) -> Result<BTreeMa
         out.insert(c.to_string(), sum / n);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_at_stops_and_gaps() {
+        let mut clock = vec![];
+        let mut add = |from: f64, to: f64, v: f64| (0..((to - from) * 36.) as usize).for_each(|i| clock.push((from + i as f64 / 36., v)));
+        add(0., 60., 0.); // parked
+        add(60., 64., -1.5); // backs out
+        add(64., 64.4, 0.); // changes gear
+        add(64.4, 100., 9.);
+        add(100., 190., 0.); // red light
+        add(190., 200., 9.);
+        add(203., 210., 9.); // after a gap in the recording
+        let near = |a: &[[f64; 2]], b: &[[f64; 2]]| a.len() == b.len() && a.as_flattened().iter().zip(b.as_flattened()).all(|(a, b)| (a - b).abs() < 0.05);
+        let (moving, windows) = split(&clock, [0., 210.]);
+        assert!(near(&moving, &[[60., 100.], [190., 200.], [203., 210.]]), "{moving:?}");
+        assert!(near(&windows, &[[60., 84.], [81., 100.], [190., 200.], [203., 210.]]), "{windows:?}");
+        assert!(near(&split(&clock, [70., 195.]).0, &[[70., 100.], [190., 195.]]));
+        assert!(split(&clock, [0., 59.]).0.is_empty());
+    }
+
+    #[test]
+    fn reverse_is_negative_and_silence_is_a_stop() {
+        let s = |gear, speed| super::speed(&Sei { gear, speed, ..Default::default() });
+        assert_eq!([s(Some(2.), Some(1.5)), s(Some(2.), Some(-1.5)), s(Some(1.), Some(1.5)), s(None, None)], [-1.5, -1.5, 1.5, 0.]);
+    }
 }

@@ -39,7 +39,7 @@ np.savez(
     area=cv2.resize(rgb, (117, 83), interpolation=cv2.INTER_AREA),
     linear=cv2.resize(rgb, (417, 283), interpolation=cv2.INTER_LINEAR),
     near=cv2.resize(rgb, (117, 283), interpolation=cv2.INTER_NEAREST),
-    gauss=cv2.GaussianBlur(f, (0, 0), 2.3), gauss8=cv2.GaussianBlur(g, (0, 0), 1.7), box=cv2.blur(f, (7, 7)),
+    gauss=cv2.GaussianBlur(f, (0, 0), 2.3), box=cv2.blur(f, (7, 7)),
     sobel=cv2.Sobel(f, cv2.CV_32F, 1, 0), pyr=cv2.pyrDown(g),
     dilate=cv2.dilate(g, el), erode=cv2.erode(g, el), opened=cv2.morphologyEx(blob, cv2.MORPH_OPEN, np.ones((5, 5), "u1")),
     remap=cv2.remap(rgb, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(9, 9, 9)),
@@ -52,7 +52,7 @@ cv2.imwrite(str(out / "mask.png"), np.uint8(np.hypot(np.arange(1448)[None] - 700
 cv2.imwrite(str(out / "front.png"), np.full((1876, 2896), 255, "u1"))
 T = np.eye(4); T[:3, :3] = rig._exp(np.array([0.3, -1.1, 0.7])); T[:3, 3] = 1.2, -0.8, 1.3
 cams = dict(
-    front=dict(model="OPENCV", width=2896, height=1876, params=[3639.0, 3641, 1440, 930, -0.31, 0.12, 1e-3, -2e-3], mask="front.png"),
+    front=dict(model="OPENCV_FISHEYE", width=2896, height=1876, params=[1827.0, 1829, 1440, 930, -0.03, 0.01, -0.002, 0.0003], mask="front.png"),
     left_pillar=dict(model="OPENCV_FISHEYE", width=1448, height=938, params=[810.0, 812, 722, 466, -0.02, -0.004, 0, 0], mask="mask.png"),
     back=dict(model="OPENCV_FISHEYE", width=1448, height=938, params=[460.0, 461, 725, 470, 0.05, -0.02, 0.001, 0], mask="mask.png"),
 )

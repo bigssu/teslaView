@@ -50,7 +50,7 @@ pub struct Inputs {
 impl Inputs {
     pub fn load(ws: &Space) -> Result<Self> {
         let tl = Timeline::load(ws)?;
-        let stop: Vec<bool> = tl.speed.iter().map(|v| *v < 0.01).collect();
+        let stop: Vec<bool> = tl.speed.iter().map(|v| v.abs() < 0.01).collect();
         let yaw = unwrap(&tl.yaw);
         let mut base: Vec<Base> = (0..yaw.len()).map(|i| [tl.x[i], tl.y[i], yaw[i]]).collect();
         for (a, b) in runs(&stop) {

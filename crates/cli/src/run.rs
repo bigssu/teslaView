@@ -1,7 +1,7 @@
 //! Runs the stages of a drive in order and remembers which ones are done.
 use crate::{cache, publish, Quality, RunArgs};
 use anyhow::{bail, ensure, Context, Result};
-use ds_ai::Worker;
+use ds_ai::{Request, Worker};
 use ds_chase::{schedule, Selection};
 use ds_core::{
     drive::{Space, Windows},
@@ -15,7 +15,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     process::Command,
-    time::{Instant, UNIX_EPOCH},
+    time::Instant,
 };
 
 /// All stages in the order in which they run. Those from `production` run once per window.
@@ -100,23 +100,6 @@ impl Runner {
     }
 }
 
-/// Clips as they are on disk: a changed file starts the drive again.
-fn footage(dir: &Path) -> Result<Vec<(PathBuf, u64, u64)>> {
-    let mut out = vec![];
-    for e in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
-        let e = e?;
-        if e.file_type()?.is_dir() {
-            out.extend(footage(&e.path())?);
-        } else if e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("mp4")) {
-            let m = e.metadata()?;
-            let time = m.modified()?.duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs());
-            out.push((e.path(), m.len(), time));
-        }
-    }
-    out.sort();
-    Ok(out)
-}
-
 /// Make a scene ready for the viewer: time of day and compact tiles.
 fn finish(scene: &Path, inv: &Inventory) -> Result<()> {
     let file = scene.join("drive.json");
@@ -146,8 +129,10 @@ pub fn run(home: &Path, a: RunArgs) -> Result<()> {
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     ensure!(!name.is_empty() && name.chars().all(plain), "use --name with letters, digits, - and _ only; {name:?} is not possible");
     let clips = Selection::parse(&a.clip)?;
-    let files = footage(&source)?;
-    ensure!(!files.is_empty(), "no .mp4 files in {}", source.display());
+    let files = ds_ingest::footage(&source)?;
+    // A changed file starts the drive again.
+    let state_of = |p: &PathBuf| fs::metadata(p).and_then(|m| Ok((m.len(), m.modified()?)));
+    let on_disk = files.iter().map(state_of).collect::<Result<Vec<_>, _>>().context("read the footage")?;
 
     let dir = home.join("drives").join(&name);
     fs::create_dir_all(&dir)?;
@@ -188,17 +173,17 @@ pub fn run(home: &Path, a: RunArgs) -> Result<()> {
     // Say now, not in an hour, that something is not installed.
     let ffmpeg = Command::new(&tools.ffmpeg).arg("-version").output();
     ensure!(ffmpeg.is_ok_and(|o| o.status.success()), "{} does not start; install it with: winget install Gyan.FFmpeg", tools.ffmpeg.display());
-    Worker::start(home)?;
+    let check = Request { op: "check", args: serde_json::Value::Null, arrays: vec![] };
+    Worker::start(home)?.call(check).context("the AI part does not work; run ai\\setup.ps1 again")?;
 
     let start = Instant::now();
 
     let ws = Space::new(dir.join("drive"));
-    let mut key = r.step("inventory", (&files, bounds.map(|w| bits(&[w]))), |_| {
-        let inv = ds_ingest::inventory(&source, bounds, None)?;
+    let mut key = r.step("inventory", (&files, on_disk, bounds.map(|w| bits(&[w]))), |_| {
+        let inv = ds_ingest::inventory(&files, bounds)?;
         write_json(&ws.at("inventory.json"), &inv)
     })?;
     let inv: Inventory = read_json(&ws.at("inventory.json"))?;
-    ensure!(!inv.windows.is_empty(), "the car does not move in this footage");
     println!("{name}: {:.0} s, {} windows", inv.duration_s, inv.windows.len());
     key = r.step("ingest", key, |_| ds_ingest::ingest(&ws.root, &inv, &tools))?;
     key = r.step("calibration", key, |_| ds_calib::calibrate(&ws, &rig))?;
@@ -241,6 +226,15 @@ struct Clip {
     to: f64,
     dir: PathBuf,
     before: Option<PathBuf>,
+}
+
+impl Clip {
+    /// A clip whose predecessor failed starts afresh, and is made again once the predecessor exists.
+    fn settle(&mut self) {
+        if !self.before.as_ref().is_some_and(|b| b.join("clip.json").exists()) {
+            (self.before, self.inputs.3) = (None, None);
+        }
+    }
 }
 
 /// The standing scene and the video, window by window. Every finished part is published at once.
@@ -304,11 +298,11 @@ fn full(r: &mut Runner, base: &Space, name: &str, inv: &Inventory, clips: Select
         for old in 0..i {
             publish::remove(&r.dir.join(format!("scene-{old:03}")))?;
         }
-        for c in parts {
+        for mut c in parts {
+            c.settle();
             let made = r.step(&c.label, c.inputs, |h| {
                 publish::remove(&c.dir)?;
-                let before = c.before.as_deref().filter(|b| b.exists());
-                ds_chase::render(&ws, &out, c.from, c.to, before, &c.dir, &mut Worker::start(h)?, tools)?;
+                ds_chase::render(&ws, &out, c.from, c.to, c.before.as_deref(), &c.dir, &mut Worker::start(h)?, tools)?;
                 Ok(())
             });
             match made {
@@ -328,7 +322,7 @@ fn full(r: &mut Runner, base: &Space, name: &str, inv: &Inventory, clips: Select
         publish::publish(&r.home, name, &scene, &videos)?;
     }
     if !failed.is_empty() {
-        bail!("some parts are missing; the same command tries them again:\n{}", failed.join("\n"));
+        bail!("some parts are missing; run it again without --from and --recalibrate to try only them:\n{}", failed.join("\n"));
     }
     Ok(())
 }
@@ -399,6 +393,21 @@ mod tests {
         pass(2)?;
         pass(1)?;
         assert_eq!(count.get(), 3);
+        publish::remove(&dir)
+    }
+
+    #[test]
+    fn a_clip_does_not_wait_for_a_failed_one() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("dashsplat-clip-{}", std::process::id()));
+        let clip = || Clip { label: "w000/clip-4".into(), inputs: (1, 2, 3, Some(4)), from: 0., to: 4., dir: PathBuf::new(), before: Some(dir.clone()) };
+        let (mut alone, mut joined) = (clip(), clip());
+        alone.settle();
+        assert!(alone.before.is_none());
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("clip.json"), "{}")?;
+        joined.settle();
+        assert_eq!(joined.before.as_ref(), Some(&dir));
+        assert_ne!(stage_key("", alone.inputs), stage_key("", joined.inputs));
         publish::remove(&dir)
     }
 

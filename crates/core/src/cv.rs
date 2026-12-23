@@ -275,12 +275,6 @@ pub fn gaussian_n(m: &ImgF, n: usize, sigma: f64) -> ImgF {
     conv_sep(m, &k, &k)
 }
 
-/// cv2.GaussianBlur(m, (0, 0), sigma) for 8-bit images (smaller automatic kernel).
-pub fn gaussian_u8(m: &Img<u8>, sigma: f64) -> Img<u8> {
-    let n = ((sigma * 6. + 1.).round_ties_even() as usize) | 1;
-    gaussian_n(&m.map(|v| v as f32), n, sigma).map(u8::of)
-}
-
 /// Mean over an n x n window (cv2.blur).
 pub fn box_blur(m: &ImgF, n: usize) -> ImgF {
     let k = vec![1. / n as f32; n];
@@ -575,6 +569,24 @@ fn window(m: &ImgF, x: f32, y: f32, n: usize, out: &mut [f32]) {
     }
 }
 
+/// cv2 mirrors the image at its border, but takes gradients there as zero. Coarse levels are hardly larger than the
+/// window, so this decides which points survive. Redo a gradient `window` that reaches outside.
+fn fade(m: &ImgF, x: f32, y: f32, n: usize, out: &mut [f32]) {
+    let (fx, fy) = (x.floor(), y.floor());
+    if fx >= 0. && fy >= 0. && (fx as usize) + n < m.w && (fy as usize) + n < m.h {
+        return;
+    }
+    let (a, b) = (x - fx, y - fy);
+    let g = |x: isize, y: isize| {
+        let inside = x >= 0 && y >= 0 && x < m.w as isize && y < m.h as isize;
+        if inside { m.data[y as usize * m.w + x as usize] } else { 0. }
+    };
+    for (k, o) in out.iter_mut().enumerate() {
+        let (x, y) = (fx as isize + (k % n) as isize, fy as isize + (k / n) as isize);
+        *o = (g(x, y) * (1. - a) + g(x + 1, y) * a) * (1. - b) + (g(x, y + 1) * (1. - a) + g(x + 1, y + 1) * a) * b;
+    }
+}
+
 /// Dot product in eight parallel sums, one AVX register.
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut s = [0f32; 8];
@@ -625,6 +637,8 @@ pub fn lucas_kanade(a: &LkPyramid, b: &LkPyramid, pts: &[[f32; 2]], guess: Optio
                 window(ia, c[0], c[1], p.win, &mut iv);
                 window(ax, c[0], c[1], p.win, &mut gx);
                 window(ay, c[0], c[1], p.win, &mut gy);
+                fade(ax, c[0], c[1], p.win, &mut gx);
+                fade(ay, c[0], c[1], p.win, &mut gy);
                 let (h11, h12, h22) = (dot(&gx, &gx), dot(&gx, &gy), dot(&gy, &gy));
                 let det = h11 * h22 - h12 * h12;
                 let min_eig = (h11 + h22 - ((h11 - h22).powi(2) + 4. * h12 * h12).sqrt()) / (2 * n) as f32;

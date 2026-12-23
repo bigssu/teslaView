@@ -175,9 +175,9 @@ mod tests {
     #[test]
     fn views_cover_the_lens_and_return_its_depth() {
         let tilt = [[0., 0., -1., 0.], [1., 0., 0., 0.], [0., -1., 0., 1.]];
-        for (name, model, fx) in [("back", Model::Fisheye, 420.), ("front", Model::Brown, 1200.)] {
+        for (name, fx) in [("back", 420.), ("front", 1200.)] {
             let ego_cam = [tilt[0], tilt[1], tilt[2], [0., 0., 0., 1.]];
-            let spec = CameraSpec { model, width: 1448, height: 938, params: [fx, fx, 724., 469., 0., 0., 0., 0.], ego_cam, time_offset_s: 0., rs_readout_s: None, mask: String::new() };
+            let spec = CameraSpec { model: Model::Fisheye, width: 1448, height: 938, params: [fx, fx, 724., 469., 0., 0., 0., 0.], ego_cam, time_offset_s: 0., rs_readout_s: None, mask: String::new() };
             let cam = Camera::new(name, &spec, vec![true; 1448 * 938]).unwrap();
             let v = Views::new(&cam, 518).unwrap();
             let depths: Vec<Vec<f32>> = v.views.iter().map(|v| v.ray_norm.iter().map(|n| 10. / n).collect()).collect();

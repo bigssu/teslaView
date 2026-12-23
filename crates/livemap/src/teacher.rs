@@ -95,7 +95,6 @@ pub fn teacher(ws: &Space) -> Result<()> {
     }
     let rig = Rig::load(&ws.at("calib/rig.json"))?;
     let cam = &rig["front"];
-    ensure!(cam.model == Model::Fisheye, "calib/rig.json: the front camera must use the fisheye model");
     let shots: Vec<_> = Frames::load(ws, "front")?
         .0
         .iter()

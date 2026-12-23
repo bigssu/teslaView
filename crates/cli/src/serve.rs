@@ -88,7 +88,8 @@ fn answer(home: &Path, r: &Request) -> Result<ResponseBox> {
     let field = |k: &'static str| r.headers().iter().find(|h| h.field.equiv(k)).map(|h| h.value.as_str());
     let refuse = |code: u16| Ok(Response::empty(code).boxed());
     // The scenes show where the car has been. Do not answer pages that point their own name here.
-    let host = field("Host").unwrap_or("").rsplit_once(':').map_or("", |h| h.0);
+    let host = field("Host").unwrap_or("");
+    let host = host.rsplit_once(':').map_or(host, |h| h.0);
     if !["127.0.0.1", "localhost"].contains(&host) {
         return refuse(403);
     }

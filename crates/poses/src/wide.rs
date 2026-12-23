@@ -36,7 +36,7 @@ pub fn run(ws: &Space, cams: &[&Camera], inp: &Inputs, s: &Schedule) -> Result<V
     for k in 1..s.ix.len() {
         let j = *sel.last().unwrap();
         let d = s.distance[k] - s.distance[j];
-        let far = (inp.tl.speed[s.ix[k]] * 0.26).clamp(1.05, 4.2);
+        let far = (inp.tl.speed[s.ix[k]].abs() * 0.26).clamp(1.05, 4.2);
         if !s.stop[k] && (d >= far || (d > 0.55 && s.t[k] - s.t[j] > 0.85)) {
             sel.push(k);
         }

@@ -381,7 +381,6 @@ dependencies = [
  "nalgebra",
  "rayon",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -431,10 +430,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ds-core",
- "nalgebra",
- "rayon",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -486,8 +482,6 @@ dependencies = [
  "ds-solve",
  "nalgebra",
  "rayon",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -500,7 +494,6 @@ dependencies = [
  "ds-solve",
  "nalgebra",
  "rayon",
- "serde",
  "serde_json",
 ]
 

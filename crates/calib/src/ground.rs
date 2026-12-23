@@ -109,12 +109,14 @@ pub fn gauge(ws: &Space, s: &Scene) -> Result<(M3, V3)> {
         fit = h.try_inverse().unwrap_or_default() * g;
     }
     // Up or down motion per metre ahead, seen from the car: how far the provisional frame is pitched.
-    let climb: Vec<f64> = (0..s.shots.len() - 1)
-        .filter(|&k| s.shots[k].seg == s.shots[k + 1].seg)
-        .filter_map(|k| {
-            let (a, b) = (s.car(k, 0.), s.car(k + 1, 0.));
+    // Instants are under a metre apart; over a few metres the nodding of the body averages out.
+    let climb: Vec<f64> = (0..s.shots.len())
+        .flat_map(|a| (a + 1..s.shots.len()).map(move |b| (a, b)))
+        .filter(|&(a, b)| s.shots[a].seg == s.shots[b].seg)
+        .filter_map(|(a, b)| {
+            let (a, b) = (s.car(a, 0.), s.car(b, 0.));
             let d = (a.apply_inv(b.p) - b.apply_inv(a.p)) / 2.;
-            (d.x > 1.).then(|| (d.z / d.x).atan())
+            (d.x > 4.).then(|| (d.z / d.x).atan())
         })
         .collect();
     ensure!(!climb.is_empty(), "the car hardly moves in this drive");

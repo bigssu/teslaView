@@ -4,7 +4,7 @@
 //! Only `undistort_maps` returns zero-centred array coordinates.
 use crate::{img, npz::Npz, util::read_json};
 use anyhow::{bail, ensure, Context, Result};
-use nalgebra::{Matrix3, Matrix4, SymmetricEigen, Vector2, Vector3};
+use nalgebra::{Matrix3, SymmetricEigen, Vector2, Vector3};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, f64::consts::PI, path::Path};
 
@@ -57,10 +57,6 @@ impl Pose {
             r: M3::from_fn(|i, j| m[4 * i + j]),
             p: V3::new(m[3], m[7], m[11]),
         }
-    }
-    pub fn mat4(&self) -> Matrix4<f64> {
-        let r = self.rows();
-        Matrix4::from_fn(|i, j| r[i][j])
     }
 }
 
@@ -134,8 +130,6 @@ pub fn rot_z(a: f64) -> M3 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Model {
-    #[serde(rename = "OPENCV")]
-    Brown,
     #[serde(rename = "OPENCV_FISHEYE")]
     Fisheye,
 }
@@ -165,7 +159,7 @@ pub struct Camera {
     pub width: usize,
     pub height: usize,
     pub model: Model,
-    /// fx, fy, cx, cy, then k1..k4 (fisheye) or k1, k2, p1, p2 (Brown).
+    /// fx, fy, cx, cy, then the fisheye's k1..k4.
     pub params: [f64; 8],
     pub ego_cam: Pose,
     pub time_offset_s: f64,
@@ -192,26 +186,24 @@ impl Camera {
             limit: PI,
             rmax: 0.,
         };
-        if c.model == Model::Fisheye {
-            // Smallest positive angle at which the radial polynomial stops increasing.
-            let n = 4096;
-            for i in 0..n {
-                let (mut a, mut b) = (PI * i as f64 / n as f64, PI * (i + 1) as f64 / n as f64);
-                if c.radial_der(b) <= 0. {
-                    for _ in 0..60 {
-                        let m = (a + b) / 2.;
-                        if c.radial_der(m) > 0. {
-                            a = m
-                        } else {
-                            b = m
-                        }
+        // Smallest positive angle at which the radial polynomial stops increasing.
+        let n = 4096;
+        for i in 0..n {
+            let (mut a, mut b) = (PI * i as f64 / n as f64, PI * (i + 1) as f64 / n as f64);
+            if c.radial_der(b) <= 0. {
+                for _ in 0..60 {
+                    let m = (a + b) / 2.;
+                    if c.radial_der(m) > 0. {
+                        a = m
+                    } else {
+                        b = m
                     }
-                    c.limit = b;
-                    break;
                 }
+                c.limit = b;
+                break;
             }
-            c.rmax = c.radial(c.limit);
         }
+        c.rmax = c.radial(c.limit);
         Ok(c)
     }
 
@@ -238,46 +230,17 @@ impl Camera {
             && self.mask[uv.y as usize * self.width + uv.x as usize]
     }
 
-    fn brown(&self, x: f64, y: f64) -> (V2, [f64; 3]) {
-        let [_, _, _, _, k1, k2, p1, p2] = self.params;
-        let r = x * x + y * y;
-        let g = 1. + r * (k1 + r * k2);
-        let q = 2. * (k1 + 2. * k2 * r);
-        (
-            V2::new(
-                x * g + 2. * p1 * x * y + p2 * (r + 2. * x * x),
-                y * g + p1 * (r + 2. * y * y) + 2. * p2 * x * y,
-            ),
-            [
-                g + q * x * x + 2. * p1 * y + 6. * p2 * x,
-                q * x * y + 2. * (p1 * x + p2 * y),
-                g + q * y * y + 6. * p1 * y + 2. * p2 * x,
-            ],
-        )
-    }
-
     /// Projection without the validity test on the body mask. None outside the lens model.
     #[inline]
     pub fn project_raw(&self, x: V3) -> Option<V2> {
         let [fx, fy, cx, cy, ..] = self.params;
-        let xy = match self.model {
-            Model::Fisheye => {
-                let rho = x.x.hypot(x.y);
-                let t = rho.atan2(x.z);
-                if !(t < self.limit && (rho > 0. || x.z > 0.)) {
-                    return None;
-                }
-                let q = self.radial(t) / rho.max(1e-300);
-                V2::new(x.x * q, x.y * q)
-            }
-            Model::Brown => {
-                if !(x.z > 0.) {
-                    return None;
-                }
-                self.brown(x.x / x.z, x.y / x.z).0
-            }
-        };
-        let uv = V2::new(xy.x * fx + cx, xy.y * fy + cy);
+        let rho = x.x.hypot(x.y);
+        let t = rho.atan2(x.z);
+        if !(t < self.limit && (rho > 0. || x.z > 0.)) {
+            return None;
+        }
+        let q = self.radial(t) / rho.max(1e-300);
+        let uv = V2::new(x.x * q * fx + cx, x.y * q * fy + cy);
         uv.x.is_finite().then_some(uv).filter(|u| u.y.is_finite())
     }
 
@@ -291,42 +254,25 @@ impl Camera {
     pub fn unproject(&self, uv: V2) -> Option<V3> {
         let [fx, fy, cx, cy, ..] = self.params;
         let xy = V2::new((uv.x - cx) / fx, (uv.y - cy) / fy);
-        match self.model {
-            Model::Fisheye => {
-                let r = xy.norm();
-                if !(r <= self.rmax) {
-                    return None;
-                }
-                let mut t = r.min(self.limit * 0.99);
-                let (mut lo, mut hi) = (0., self.limit);
-                for _ in 0..15 {
-                    let e = self.radial(t) - r;
-                    if e < 0. {
-                        lo = t
-                    }
-                    if e > 0. {
-                        hi = t
-                    }
-                    let new = t - e / self.radial_der(t).max(1e-14);
-                    t = if new < lo || new > hi { (lo + hi) / 2. } else { new };
-                }
-                let s = t.sin() / r.max(1e-300);
-                Some(V3::new(xy.x * s, xy.y * s, t.cos()))
-            }
-            Model::Brown => {
-                let mut q = xy;
-                for _ in 0..12 {
-                    let (p, [a, b, d]) = self.brown(q.x, q.y);
-                    let e = p - xy;
-                    let det = a * d - b * b;
-                    if det.abs() <= 1e-15 {
-                        return None;
-                    }
-                    q -= V2::new(d * e.x - b * e.y, a * e.y - b * e.x) / det;
-                }
-                Some(V3::new(q.x, q.y, 1.).normalize())
-            }
+        let r = xy.norm();
+        if !(r <= self.rmax) {
+            return None;
         }
+        let mut t = r.min(self.limit * 0.99);
+        let (mut lo, mut hi) = (0., self.limit);
+        for _ in 0..15 {
+            let e = self.radial(t) - r;
+            if e < 0. {
+                lo = t
+            }
+            if e > 0. {
+                hi = t
+            }
+            let new = t - e / self.radial_der(t).max(1e-14);
+            t = if new < lo || new > hi { (lo + hi) / 2. } else { new };
+        }
+        let s = t.sin() / r.max(1e-300);
+        Some(V3::new(xy.x * s, xy.y * s, t.cos()))
     }
 
     /// Exposure time of image row v for a frame stamped t.
@@ -416,12 +362,6 @@ pub struct Trajectory {
 }
 
 impl Trajectory {
-    /// Planar motion from telemetry alone.
-    pub fn dead_reckoned(tl: &crate::drive::Timeline) -> Result<Self> {
-        let poses = (0..tl.t.len()).map(|i| Pose::new(rot_z(tl.yaw[i]), V3::new(tl.x[i], tl.y[i], 0.))).collect();
-        Self::new(tl.t.clone(), poses)
-    }
-
     /// `poses/ego.npz` (whole-drive fit) or `poses/ego_causal.npz` (past frames only).
     pub fn load(path: &Path) -> Result<Self> {
         let d = Npz::open(path)?;

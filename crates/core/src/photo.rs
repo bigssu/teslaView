@@ -107,11 +107,6 @@ impl Photometry {
         (g, &self.shade[self.epoch[k]][cam])
     }
 
-    /// Earliest time at which the correction of a frame was known (causal variants).
-    pub fn available_at(&self, cam: usize, n: usize) -> f64 {
-        self.ready[self.knot(cam, n)]
-    }
-
     /// Colour factors on a 65x49 grid over the whole image.
     pub fn grid(&self, cam: usize, n: usize) -> ImgF {
         let (g, v) = self.params(cam, n);
@@ -178,7 +173,6 @@ mod tests {
         assert_eq!(p.apply(2, 5, &m).px(50, 25)[0], 111);
         p.live = true;
         assert_eq!(p.params(2, 5).0, [0.; 3]);
-        assert_eq!((p.available_at(2, 9), p.available_at(2, 10)), (0.5, 1.5));
         let ws = Space::new(std::env::temp_dir().join(format!("ds-photo-{}", std::process::id())));
         p.save(&ws, "live").unwrap();
         let q = Photometry::load(&ws, "live").unwrap();

@@ -8,7 +8,7 @@ use ds_core::{
     CAMS,
 };
 use rayon::prelude::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Outlines on a 600 x 389 picture, drawn by the original's author for a HW4 car, in `CAMS`
 /// order. The inside is the car, except for the rear camera, where it is the world. They are the
@@ -101,35 +101,29 @@ fn change(ws: &Space, cam: &str) -> Result<ImgF> {
             (last, _) = (odo, seen.push(f.n));
         }
     }
-    let zero = || (vec![0f64; W * H], vec![0f64; W * H], 0usize);
-    let (sum, square, n) = ds_core::util::thin(&seen, 120)
+    let pictures = ds_core::util::thin(&seen, 120)
         .into_par_iter()
         .map(|n| -> Result<_> {
             let m = resize_area(&read_gray(&frame_path(ws, cam, n))?, W, H).map(|v| v as f32);
             let smooth = gaussian(&m, 6.);
-            Ok(m.data.iter().zip(&smooth.data).map(|(a, b)| (a - b) as f64).collect::<Vec<_>>())
+            Ok(m.data.iter().zip(&smooth.data).map(|(a, b)| a - b).collect::<Vec<_>>())
         })
-        .try_fold(zero, |mut a, d| -> Result<_> {
-            for (i, v) in d?.into_iter().enumerate() {
-                a.0[i] += v;
-                a.1[i] += v * v;
-            }
-            a.2 += 1;
-            Ok(a)
-        })
-        .try_reduce(zero, |mut a, b| {
-            a.0.iter_mut().zip(b.0).for_each(|(a, b)| *a += b);
-            a.1.iter_mut().zip(b.1).for_each(|(a, b)| *a += b);
-            a.2 += b.2;
-            Ok(a)
-        })?;
-    let n = n.max(1) as f64;
+        .collect::<Result<Vec<_>>>()?;
+    let (mut sum, mut square) = (vec![0f64; W * H], vec![0f64; W * H]);
+    for d in &pictures {
+        for (i, v) in d.iter().map(|v| *v as f64).enumerate() {
+            sum[i] += v;
+            square[i] += v * v;
+        }
+    }
+    let n = pictures.len().max(1) as f64;
     let sd = sum.iter().zip(&square).map(|(s, q)| (q / n - (s / n).powi(2)).max(0.).sqrt() as f32).collect();
     Ok(gaussian(&ImgF::from_vec(W, H, 1, sd), 2.))
 }
 
-/// Write the masks (white where the world is visible) that `dir` does not hold yet.
-pub fn write(ws: &Space, dir: &Path, meta: &Meta) -> Result<()> {
+/// Write the masks (white where the world is visible) that `dir` does not hold yet; returns them.
+pub fn write(ws: &Space, dir: &Path, meta: &Meta) -> Result<Vec<PathBuf>> {
+    let mut made = vec![];
     for (c, cam) in CAMS.iter().enumerate() {
         let path = dir.join(format!("{cam}.png"));
         if path.exists() {
@@ -147,8 +141,9 @@ pub fn write(ws: &Space, dir: &Path, meta: &Meta) -> Result<()> {
         }
         write_png(&path, &m)?;
         println!("{cam}: {:.1}% of the picture shows the world", m.data.iter().filter(|v| **v > 0).count() as f64 * 100. / (w * h) as f64);
+        made.push(path);
     }
-    Ok(())
+    Ok(made)
 }
 
 #[cfg(test)]

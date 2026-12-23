@@ -121,13 +121,7 @@ impl RangeModel {
                 if !(z > 0. && lattice.seen[i] && rz > 0.036 && (1. ..=210.).contains(&r)) {
                     return (0., 0.);
                 }
-                let mut w = (1. / (1. + (r / 40.).powf(1.3))).clamp(0.09, 1.);
-                match CAMS[cam] {
-                    "back" => w *= 1. - 0.65 * edge,
-                    "right_repeater" => w *= if r > 10. { 0.23 } else { 0.55 },
-                    _ => {}
-                }
-                (r, w)
+                (r, (1. / (1. + (r / 40.).powf(1.3))).clamp(0.09, 1.))
             })
             .unzip())
     }

@@ -10,7 +10,7 @@
 ## 준비물
 
 - Windows 10/11 64비트, NVIDIA RTX 30/40 (비디오 메모리 12GB), 드라이버 572 이상
-- 디스크 여유 공간: AI 모델 약 25GB, 그리고 주행마다 수십 GB
+- 디스크 여유 공간: AI 모델 약 25GB, 그리고 주행 **1분마다 약 15~20GB** (계산값. 작업 파일이라 장면이 완성되면 지워도 됨)
 - 프로그램 세 가지 (PowerShell에서 한 번만):
 
 ```powershell
@@ -36,7 +36,8 @@ powershell -ExecutionPolicy Bypass -File ai\setup.ps1
 .\dashsplat serve
 ```
 
-`run`은 끝난 단계를 기억합니다. 끄거나 오류가 나도 같은 명령으로 이어서 합니다. 도로와 차량이 보이는 미리보기가 먼저
+`run`은 끝난 단계를 기억합니다. 끄거나 오류가 나도 같은 명령으로 이어서 합니다(`--from`과 `--recalibrate`는 빼고
+실행하세요. 넣으면 그 단계부터 처음부터 다시 합니다). 도로와 차량이 보이는 미리보기가 먼저
 나오고, 건물과 AI 영상은 완성되는 구간부터 차례로 붙습니다. `run`이 도는 동안에도 다른 창에서 `serve`로 볼 수 있습니다.
 
 | 옵션 | 뜻 |
@@ -64,7 +65,7 @@ powershell -ExecutionPolicy Bypass -File ai\setup.ps1
 ## 차체 가림막 고치기
 
 카메라에 찍힌 내 차 부분은 `rig\masks`의 PNG에서 검은색입니다. 장면에 차체 색이 묻어나면 그림판으로 해당 카메라의
-검은 영역을 넓히고 `--from calibration`으로 다시 실행하세요.
+검은 영역을 넓히고 `--from calibration`으로 다시 실행하세요. PNG를 지우면 다음 `--recalibrate` 때 새로 만듭니다.
 
 ## 폴더
 

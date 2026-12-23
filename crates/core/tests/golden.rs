@@ -40,7 +40,6 @@ fn opencv_kernels() {
     check("linear", u(resize_linear(&rgb, 417, 283)), 0.2, 1.);
     check("near", u(resize_nearest(&rgb, 117, 283)), 0., 0.);
     check("gauss", gaussian(&f, 2.3).data, 1e-3, 1e-2);
-    check("gauss8", u(gaussian_u8(&g, 1.7)), 0.1, 1.);
     check("box", box_blur(&f, 7).data, 1e-3, 1e-2);
     check("sobel", sobel(&f).0.data, 1e-3, 1e-2);
     check("pyr", u(pyr_down(&g)), 0., 0.);

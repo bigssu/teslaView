@@ -23,7 +23,7 @@ pub struct Tracks {
 /// Instants half a metre or 0.16 s apart, and every start and end of a stop.
 pub fn schedule(ws: &Space, inp: &Inputs) -> Result<Schedule> {
     let (t, stop) = (&inp.tl.t, &inp.stop);
-    let v: Vec<f64> = inp.tl.speed.iter().map(|v| v.max(0.)).collect();
+    let v: Vec<f64> = inp.tl.speed.iter().map(|v| v.abs()).collect();
     let mut dist = vec![0.];
     for i in 1..t.len() {
         dist.push(dist[i - 1] + (t[i] - t[i - 1]) * (v[i - 1] + v[i]) * 0.5);

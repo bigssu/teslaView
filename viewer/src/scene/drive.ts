@@ -166,7 +166,7 @@ export class Drive {
     o.yaw = L(this.yaw);
     o.pitch = L(this.pitch);
     o.roll = L(this.roll);
-    o.speed = Math.max(0, L(this.speed));
+    o.speed = Math.abs(L(this.speed)); // negative in reverse
     o.steer = L(this.steer);
     o.ap = this.ap[near];
     o.brake = this.brake[near] > 0.5;

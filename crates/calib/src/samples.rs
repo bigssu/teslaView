@@ -65,7 +65,8 @@ impl Samples {
             }
         }
         let mut turning = stretches(12, 13.);
-        turning.retain(|&(_, i, j)| far(i, j, &holds));
+        // The fit takes the car to move along its heading.
+        turning.retain(|&(_, i, j)| far(i, j, &holds) && tl.speed[i..=j].iter().all(|v| *v >= 0.));
         turning.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut chosen: Vec<(usize, usize)> = vec![];
         for (_, i, j) in turning {
