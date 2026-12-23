@@ -12,3 +12,6 @@ nalgebra = { workspace = true, features = ["serde-serialize"] }
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true

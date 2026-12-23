@@ -313,7 +313,7 @@ impl FreeSpace {
                 let q = V3::new(x - p.p.x, y - p.p.y, 0.);
                 let (ahead, left) = (q.dot(&p.r.column(0)), q.dot(&p.r.column(1)));
                 // The body and what it nearly touches.
-                if ahead >= car::REAR_X && ahead <= car::FRONT_X + 0.13 && left.abs() < car::WIDTH / 2. + 0.2 {
+                if (car::REAR_X..=car::FRONT_X + 0.13).contains(&ahead) && left.abs() < car::WIDTH / 2. + 0.2 {
                     cells[k].hull = cells[k].hull.max((p.p.z + car::HEIGHT + 0.28) as f32);
                 }
             }

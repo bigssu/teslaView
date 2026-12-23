@@ -488,7 +488,7 @@ mod tests {
         let (base, other, keys) = (photo(0.5), photo(0.6), [key(0.4), key(0.8)]);
         let shot = Shot { cam: &cam, base: &base, other: &other, blend: 0.4, keys: [&keys[0], &keys[1]], between: 0.25 };
         let pose = Pose::new(forward, V3::new(0., 0.3, 2.5));
-        let out = View::new(pose.clone(), &tr, 0.5).render(&shot);
+        let out = View::new(pose, &tr, 0.5).render(&shot);
         let mut known = 0;
         for i in (0..OW * OH).filter(|i| out.weight.data[*i] > 0) {
             let d = V3::new(((i % OW) as f64 + 0.5 - 720.) / focal(), ((i / OW) as f64 + 0.5 - 450.) / focal(), 1.);

@@ -28,7 +28,7 @@ struct Landmark {
 
 /// One in thirteen tracks never enters a fit; the depth audit measures against them.
 pub fn held_out(id: usize, group: usize) -> bool {
-    (id * 9176 + group * 37 + 17) % 13 == 0
+    (id * 9176 + group * 37 + 17).is_multiple_of(13)
 }
 
 /// Write `poses/ego_causal.npz` and return the corrections at the scheduled instants.

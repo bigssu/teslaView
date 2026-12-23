@@ -81,7 +81,7 @@ mod tests {
         fs::write(clip.join("clip.json"), r#"{"entry":{"file":"generated/a.mp4"}}"#)?;
         fs::write(clip.join("bundle/generated/a.mp4"), "video")?;
         publish(&home, "x", &scene, &[])?;
-        publish(&home, "x", &scene, &[clip.clone()])?;
+        publish(&home, "x", &scene, std::slice::from_ref(&clip))?;
         publish(&home, "x", &scene, &[clip])?;
         let now = current(&home, "x").unwrap();
         assert!(now.ends_with("r3") && now.join("generated/a.mp4").is_file());

@@ -310,7 +310,7 @@ impl Raster {
         let name = format!("{} ({:?})", info.name, info.backend);
         let largest = (splats.len().max(1) * size_of::<Moments>()) as u64;
         // shortcut: one buffer per array; split it when a window needs more than 2 GB / 64 B = 33 million splats.
-        ensure!(largest <= limits.max_buffer_size.min(limits.max_storage_buffer_binding_size as u64), "{} splats are too many for {name}", splats.len());
+        ensure!(largest <= limits.max_buffer_size.min(limits.max_storage_buffer_binding_size), "{} splats are too many for {name}", splats.len());
         let desc = DeviceDescriptor { required_limits: limits, ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&desc)).with_context(|| format!("open {name}"))?;
         let error = Arc::new(Mutex::new(None));

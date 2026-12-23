@@ -12,3 +12,6 @@ rayon.workspace = true
 serde.workspace = true
 ds-solve.workspace = true
 ds-features.workspace = true
+
+[lints]
+workspace = true

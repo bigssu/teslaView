@@ -174,7 +174,7 @@ fn measure(rows: &[&Obs]) -> Option<Measure> {
     let p0 = r.iter().map(|o| o.xy).sum::<V2>() / n;
     let axes = |i: usize| {
         let o = r[i / 2];
-        if i % 2 == 0 { o.dir / (o.range * 0.17).max(1.2) } else { left(o.dir) / (o.range * 0.025).max(0.5) }
+        if i.is_multiple_of(2) { o.dir / (o.range * 0.17).max(1.2) } else { left(o.dir) / (o.range * 0.025).max(0.5) }
     };
     let target = DMatrix::from_fn(2 * r.len(), 1, |i, _| axes(i).dot(&(r[i / 2].xy - p0)));
     let solve = |cols: usize| {

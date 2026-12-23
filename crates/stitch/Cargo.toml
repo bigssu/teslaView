@@ -16,3 +16,6 @@ serde_json.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "dx12", "wgsl"] }
+
+[lints]
+workspace = true

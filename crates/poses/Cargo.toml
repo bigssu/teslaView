@@ -11,3 +11,6 @@ nalgebra.workspace = true
 rayon.workspace = true
 ds-solve.workspace = true
 ds-features.workspace = true
+
+[lints]
+workspace = true

@@ -728,4 +728,33 @@ mod tests {
         assert!(s.mirror.iter().enumerate().all(|(i, m)| (s.cells.p[i].y + s.cells.p[*m].y).abs() < 0.1));
         assert!(s.glass.iter().any(|g| *g) && s.cells.mat.iter().zip(&s.glass).all(|(m, g)| !(*g && wheel(*m))));
     }
+
+    /// Two tracks side by side; one of them is not seen any more after 1.5 s, the other until the end.
+    #[test]
+    fn retires_the_coasting_double_only() {
+        let c = crate::associate::tests::cam();
+        let run = |apart: f64, lost: usize| {
+            let actors = [0, 1].map(|k| {
+                let at = |t: f64| V2::new(25. + 10. * t, k as f64 * apart);
+                let rows = (0..if k == lost { 18 } else { 36 }).map(|i| i as f64 / 12.).map(|t| crate::fit::tests::sight(t, k, at(t), 0., 0.)).collect();
+                let mut track = Track::default();
+                (0..=108).map(|i| i as f64 / 36.).for_each(|t| track.push(t, V3::new(at(t).x, at(t).y, 0.), 0., 0));
+                Actor { id: 1, rows, confirm: None, votes: vec![], scores: vec![], flow_release: None, path: Some(Path { track, scan: vec![], epochs: vec![], geometry_release: None }) }
+            });
+            let object = |a| (Object { id: String::new(), name: None, class: Class::Car, size: Class::Car.size(), t_first: 0., t_last: 3., file: String::new(), predicted_file: None, track: Track::default() }, a);
+            let mut v = actors.iter().map(object).collect::<Vec<_>>();
+            retire(&mut v, &[&c; 6]);
+            [v[lost].0.t_last, v[1 - lost].0.t_last]
+        };
+        for lost in [0, 1] {
+            let [a, b] = run(0.4, lost);
+            assert!(a > 1.9 && a < 2.2 && b == 3., "{a} {b}");
+            assert_eq!(run(3.5, lost), [3., 3.]); // the next lane
+        }
+    }
+
+    #[test]
+    fn long_tracks_use_photographs_further_apart() {
+        assert_eq!([24., 600.].map(|s| Skin::new(s).spacing), [0.12, 1.2]);
+    }
 }

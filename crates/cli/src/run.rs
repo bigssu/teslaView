@@ -384,7 +384,10 @@ mod tests {
         let mut r = Runner { home: dir.clone(), dir: dir.clone(), state: State::default() };
         let count = std::cell::Cell::new(0);
         let mut pass = |window: u32| -> Result<()> {
-            let ran = |_: &Path| Ok(count.set(count.get() + 1));
+            let ran = |_: &Path| {
+                count.set(count.get() + 1);
+                Ok(())
+            };
             let a = r.step("poses", window, ran)?;
             if window == 1 {
                 let b = r.step("road", a, ran)?;

@@ -126,7 +126,7 @@ fn evidence(a: &Obs, b: &Obs, cls: Class, cam: &Camera, pa: &Picture, pb: &Pictu
         .into_iter()
         .filter(|(_, q)| {
             let [x, y] = q.map(|v| v.round_ties_even());
-            x >= 0. && x < 724. && y >= 0. && y < 469. && pb.ids.at(x as usize, y as usize) == b.id
+            (0. ..724.).contains(&x) && (0. ..469.).contains(&y) && pb.ids.at(x as usize, y as usize) == b.id
         })
         .collect();
     if pairs.len() < 5 {

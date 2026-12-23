@@ -169,6 +169,7 @@ pub fn track(scene: &Path, t0: f64, t1: f64, fps: f64, width: usize, height: usi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::PI;
     #[test]
     fn rounds_like_javascript() {
         assert_eq!(fixed(0.03125, 4), 0.0313);
@@ -181,7 +182,7 @@ mod tests {
         let t: Vec<f64> = (0..200).map(|i| i as f64 * 0.05).collect();
         let n = t.len();
         // Heading west across the +-pi seam at 10 m/s.
-        let yaw = (0..n).map(|i| if i % 2 == 0 { 3.1415 } else { -3.1415 }).collect::<Vec<_>>();
+        let yaw = (0..n).map(|i| if i % 2 == 0 { PI - 1e-4 } else { 1e-4 - PI }).collect::<Vec<_>>();
         let d = Drive { x: t.iter().map(|v| -10. * v).collect(), y: vec![5.; n], z: vec![1.; n], yaw: crate::util::unwrap(&yaw), speed: vec![10.; n], duration: None, t };
         let (fov, p, q) = d.chase(5., 1.6);
         assert_eq!(fov, 50.);

@@ -12,3 +12,6 @@ rayon.workspace = true
 serde.workspace = true
 image-webp = "0.2.5"
 webp-rust = "0.5"
+
+[lints]
+workspace = true

@@ -67,7 +67,7 @@ impl Plan {
             .collect();
         let used = || (0..n * n).filter(|&i| cells[i].1);
         let (x0, x1) = (used().map(|i| i % n).min(), used().map(|i| i % n).max());
-        let (Some(x0), Some(x1), Some(y0), Some(y1)) = (x0, x1, used().next().map(|i| i / n), used().last().map(|i| i / n)) else {
+        let (Some(x0), Some(x1), Some(y0), Some(y1)) = (x0, x1, used().next().map(|i| i / n), used().next_back().map(|i| i / n)) else {
             anyhow::bail!("camera {} does not see the road near the car", cam.name)
         };
         let (w, h) = (x1 + 1 - x0, y1 + 1 - y0);

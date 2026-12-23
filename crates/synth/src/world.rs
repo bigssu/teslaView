@@ -124,7 +124,7 @@ impl World {
         let seed = seed as i64;
         let dt = 0.01;
         let n = (seconds / dt) as usize + 60;
-        let speed = |t: f64| 9. * (t / 3.).min(1.).max(0.05) + 1.2 * (t * 0.5).sin();
+        let speed = |t: f64| 9. * (t / 3.).clamp(0.05, 1.) + 1.2 * (t * 0.5).sin();
         // Left and right turns alternate every 7 s.
         let rate = |t: f64| 0.24 * ((t - 2.) * std::f64::consts::TAU / 14.).sin().powi(3);
         let ext = 170.;

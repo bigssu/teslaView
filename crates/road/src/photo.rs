@@ -377,7 +377,7 @@ fn live(cams: &[&Camera], s: &Packets, o: &Observations) -> Result<Photometry> {
         let wait = if s.ds[m] < 160. { 1.25 } else { 3f64.max(0.03 * (s.t[m] - s.t[0])) };
         if ends[m] >= 150 && since > wait && (!s.still[m] || since > 12.) {
             // A long stop repeats the same picture: thin it out.
-            let past: Vec<[usize; 2]> = pairs[..ends[m]].iter().copied().filter(|p| !s.still[o.m[p[0]].k as usize] || o.m[p[0]].k % 8 == 0).collect();
+            let past: Vec<[usize; 2]> = pairs[..ends[m]].iter().copied().filter(|p| !s.still[o.m[p[0]].k as usize] || o.m[p[0]].k.is_multiple_of(8)).collect();
             let used: Vec<[usize; 2]> = past.iter().copied().step_by((past.len() / 38_000).max(1)).collect();
             let (g, v) = o.solve(&used, &s.t, m - 1, if s.ds[m] > 35. { 12. } else { 28. })?;
             prior = g[m - 1];

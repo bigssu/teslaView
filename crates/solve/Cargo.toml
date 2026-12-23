@@ -7,3 +7,6 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 rayon.workspace = true
+
+[lints]
+workspace = true

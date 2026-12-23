@@ -72,7 +72,7 @@ impl Body<'_> {
                 let (w, h) = ((w * 0.08).max(2.), (h * 0.063).max(1.3));
                 let g = r.xy - r.dir * 0.75;
                 let d = (g - r.o.xy()).norm();
-                Row { r, t: r.rt - t0, w: [w, h, w, h], g, sigma: (d < 130.).then(|| 0.55 + 0.0017 * d * d) }
+                Row { r, t: r.rt - t0, w: [w, h, w, h], g, sigma: (d < 130.).then_some(0.55 + 0.0017 * d * d) }
             })
             .collect();
         let start = start.unwrap_or_else(|| {
@@ -125,7 +125,9 @@ impl Body<'_> {
         x.extend(if still { vec![heading(start.v)] } else { vec![start.v.x, start.v.y] });
         let (mut lo, mut hi) = (vec![f64::NEG_INFINITY; x.len()], vec![f64::INFINITY; x.len()]);
         if size.is_none() {
-            (x.extend([1.; 3]), lo.extend([0.76, 0.80, 0.76]), hi.extend([1.30, 1.20, 1.27]));
+            x.extend([1.; 3]);
+            lo.extend([0.76, 0.80, 0.76]);
+            hi.extend([1.30, 1.20, 1.27]);
         }
         match least_squares(residual, Vector::from_vec(x), &Vector::from_vec(lo), &Vector::from_vec(hi)) {
             None => (start, V3::repeat(1.), f64::INFINITY),
@@ -332,7 +334,8 @@ pub fn steer(mut path: Path, rows: &[Obs], cams: &[&Camera; 6]) -> Path {
         let t = td - TICK;
         let raw = V2::new(path.track.x[i], path.track.y[i]);
         let psi = path.track.yaw[i];
-        let rv = before.map_or(V2::zeros(), |b| cap((raw - b) / TICK, 39.));
+        // The first pose has no predecessor: take the velocity that was fitted.
+        let rv = before.map_or(path.scan.first().map_or(V2::zeros(), |s| s.v), |b| cap((raw - b) / TICK, 39.));
         before = Some(raw);
         let c = path.class_at(t + EPS).unwrap_or(path.epochs[0].1);
         if cls != Some(c) {
@@ -388,7 +391,8 @@ pub fn steer(mut path: Path, rows: &[Obs], cams: &[&Camera; 6]) -> Path {
                 best = Some((score, *key, h.p + h.v * age, h));
             }
         }
-        let (mut target, mut feed, mut ang) = (raw, rv, psi);
+        // The controller starts from the pose at `t`, one tick before the one it shows.
+        let (mut target, mut feed, mut ang) = (raw - rv * TICK, rv, psi);
         if let Some((strength, key, pos, h)) = best {
             let quality = iou(body_box(h.r, raw - rv * (td - h.r.rt), psi, c, cams[h.r.cam]), h.r.bb);
             if strength > 0.18 && (quality < 0.57 || lock == Some(key) && quality < 0.71) {
@@ -405,6 +409,7 @@ pub fn steer(mut path: Path, rows: &[Obs], cams: &[&Camera; 6]) -> Path {
         }
         let (mut xy, mut vel, mut yaw) = state.unwrap_or((target, feed, ang));
         vel += cap(cap(feed + (target - xy) * 12., 39.) - vel, 5.5);
+        let from = xy;
         xy += vel * TICK;
         // A box gives the axis but not front or back: turn towards the direction of travel.
         if lock.is_some() && feed.norm() > 2. && feed.dot(&V2::new(ang.cos(), ang.sin())) < 0. {
@@ -414,7 +419,7 @@ pub fn steer(mut path: Path, rows: &[Obs], cams: &[&Camera; 6]) -> Path {
         state = Some((xy, vel, yaw));
         (path.track.x[i], path.track.y[i], path.track.yaw[i]) = (xy.x, xy.y, yaw);
         while si < path.scan.len() && path.scan[si].t <= t + EPS {
-            scan.push(Scan { t, p: V3::new(xy.x, xy.y, path.track.z[i]), v: vel });
+            scan.push(Scan { t, p: V3::new(from.x, from.y, path.track.z[i]), v: vel });
             si += 1;
         }
     }
@@ -422,9 +427,18 @@ pub fn steer(mut path: Path, rows: &[Obs], cams: &[&Camera; 6]) -> Path {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::associate::tests::cam;
+
+    /// Exact silhouette of a car as a camera `turn` radians left of the direction of travel sees it.
+    pub fn sight(t: f64, cam: usize, at: V2, yaw: f64, turn: f64) -> Obs {
+        // Camera axes: x right, y down, z ahead.
+        let r = rot_z(turn) * M3::new(0., 0., 1., -1., 0., 0., 0., -1., 0.);
+        let mut o = Obs { cam, r, ..observe::tests::view(t, at, 1) };
+        o.bb = body_box(&o, at, yaw, Class::Car, &associate::tests::cam());
+        o
+    }
 
     /// Silhouettes of a car that crosses in front of a driving camera.
     #[test]
@@ -447,5 +461,44 @@ mod tests {
         let o = &rows[5];
         let p = localize(o, heading(truth.v), Class::Car, o.xy + V2::new(2., -1.), &c);
         assert!((p - truth.at(o.rt)).norm() < 0.5);
+    }
+
+    /// A car at 10 m/s turns left in front of the camera; halfway the next camera takes over.
+    #[test]
+    fn shown_path_follows_a_turning_car() {
+        let c = cam();
+        let cams = [&c; 6];
+        let yaw = |t: f64| 0.1 * t - 0.9;
+        let vel = |t: f64| V2::new(yaw(t).cos(), yaw(t).sin()) * 10.;
+        let at = |t: f64| V2::new(30., 8.) + left(vel(0.) - vel(t)) / 0.1;
+        let rows: Vec<Obs> = (0..28).map(|i| (i as f64 * 0.08, i / 14)).map(|(t, k)| sight(t, k, at(t), yaw(t), k as f64 * -0.3)).collect();
+        let seen = rows[27].release;
+        let mut scores = vec![0.01; 16];
+        scores[0] = 0.8;
+        let votes = vec![Vote { state: State::Unknown, confidence: 0.5, agree: 0 }; 28];
+        let a = Actor { id: 1, rows, confirm: Some((0.2, Class::Car)), votes, scores: vec![(0.2, scores)], flow_release: None, path: None };
+        let check = |p: &Path, from: f64, to: f64| {
+            for t in p.track.t.iter().copied().filter(|t| (from..=to).contains(t)) {
+                let (x, h) = p.track.pose(t);
+                let (d, turn) = ((x.xy() - at(t)).norm(), wrap(h - yaw(t)).to_degrees());
+                assert!(d < 0.35 && turn.abs() < 6., "shown at {t:.2}: {d:.2} m, {turn:.1} degrees off");
+            }
+            for s in p.scan.iter().filter(|s| (from..=to).contains(&s.t)) {
+                let (d, v) = ((s.p.xy() - at(s.t)).norm(), (s.v - vel(s.t)).norm());
+                assert!(d < 0.35 && v < 1., "pose at {:.2}: {d:.2} m, {v:.2} m/s off", s.t);
+            }
+        };
+        let p = refine(&a, &cams).unwrap();
+        assert!(p.track.t[0] < 0.7 && (p.track.t[p.track.t.len() - 1] - seen - 0.84).abs() < 0.04);
+        check(&p, 0., seen);
+        let q = steer(p.clone(), &a.rows, &cams);
+        check(&q, 0., seen);
+        // Nothing to correct: the same path, not one that runs ahead.
+        assert!((q.track.pose(1.5).0 - p.track.pose(1.5).0).norm() < 0.05);
+        // A fit that is too far away and back to front: the silhouettes win, also just after the last one.
+        let mut bad = p;
+        bad.track.x.iter_mut().for_each(|x| *x += 12.);
+        bad.track.yaw.iter_mut().for_each(|y| *y += std::f64::consts::PI);
+        check(&steer(bad, &a.rows, &cams), 1.4, seen + 0.45);
     }
 }

@@ -16,3 +16,6 @@ jpeg-encoder = { version = "0.7", features = ["simd"] }
 png = "0.18"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 zune-jpeg = "0.5"
+
+[lints]
+workspace = true

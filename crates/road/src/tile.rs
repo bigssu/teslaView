@@ -321,7 +321,7 @@ impl Tile {
             let (px, py) = ((x as f32 + 0.5) * pitch, (y as f32 + 0.5) * pitch);
             let kernel = pitch * (0.66 + 0.06 * border);
             let size = [kernel.hypot(s.major), kernel.hypot(s.minor)];
-            let cover = -(-4.6 * pitch * pitch / (6.283_185_3 * size[0] * size[1])).exp_m1();
+            let cover = -(-4.6 * pitch * pitch / (std::f32::consts::TAU * size[0] * size[1])).exp_m1();
             c.ids[i] = self.records.len() as u32;
             self.records.push(Record {
                 pos: [
@@ -524,7 +524,7 @@ impl Tile {
             let eig = 0.5 * (aa + cc + (aa - cc).hypot(2. * bb));
             let jac = (ux * vy - uy * vx).abs();
             let (across, along) = (1. / eig.max(0.001).sqrt(), eig.sqrt() / jac.max(0.001));
-            let axis = 0.5 * (2. * bb).atan2(aa - cc) + 1.570_796_3;
+            let axis = 0.5 * (2. * bb).atan2(aa - cc) + std::f32::consts::FRAC_PI_2;
             let far = |a: f32, b: f32| ((cd - a) / b).clamp(0., 1.);
             let cell = &self.cells[m];
             let rot = (e.sigma[0] * (0.34 + 0.66 * far(20., 22.)) as f64
@@ -604,7 +604,7 @@ impl Tile {
                     conflict += 1;
                 }
             }
-            if fresh || self.packets % 4 == 0 {
+            if fresh || self.packets.is_multiple_of(4) {
                 cell.looks[cell.next] = Some(Look { cam: e.cam, x: ox as f32, y: oy as f32, lum: ls, col: ave, sig });
                 cell.next = (cell.next + 1) % 3;
             }
