@@ -2,7 +2,7 @@
 //!
 //! Hindsight along one continuous mask id is fine here: it only decides which past pixels to drop
 //! and never feeds back into the live tracks.
-use crate::{fit::Body, solve::{similarity, Similarity}, *};
+use crate::{fit::Body, *};
 use anyhow::Context as _;
 use ds_core::{
     cv::*,
@@ -39,13 +39,7 @@ pub fn removal(ws: &Space) -> Result<()> {
     if dir.exists() {
         std::fs::remove_dir_all(&dir).with_context(|| format!("clear {}", dir.display()))?;
     }
-    let mut index = serde_json::Map::new();
-    for (c, cam) in cams.iter().enumerate() {
-        let report = camera(ws, c, cam, &keep, &spans)?;
-        println!("movers: removal {} {report}", cam.name);
-        index.insert(cam.name.clone(), report);
-    }
-    write_json(&ws.at("maps/movers-v1/remove-index.json"), &index)
+    cams.iter().enumerate().try_for_each(|(c, cam)| camera(ws, c, cam, &keep, &spans))
 }
 
 /// Evidence about one mask id over a period.
@@ -57,7 +51,6 @@ struct Verdict {
     confidence: f64,
     /// Number of cameras; more than one means a joint fit.
     cameras: usize,
-    joint: bool,
 }
 
 /// A stretch of one mask id with its still and translating fits.
@@ -232,13 +225,13 @@ fn landmarks(ws: &Space, cams: &[&Camera; 6], tracks: &Tracks) -> Result<HashMap
                 for &i in &join {
                     let g = &chunks[i];
                     family.insert(g.key, join.clone());
-                    let v = Verdict { lo: g.fit.first - 0.1, hi: g.rows[g.rows.len() - 1].release + 0.1, state, confidence, cameras: join.len(), joint: true };
+                    let v = Verdict { lo: g.fit.first - 0.1, hi: g.rows[g.rows.len() - 1].release + 0.1, state, confidence, cameras: join.len() };
                     out.entry(g.key).or_default().push(checked(v, &depth));
                 }
             }
         }
         if b.state != State::Unknown {
-            let v = Verdict { lo: b.fit.first - 0.1, hi: b.fit.last + 0.1, state: b.state, confidence: b.confidence, cameras: 1, joint: false };
+            let v = Verdict { lo: b.fit.first - 0.1, hi: b.fit.last + 0.1, state: b.state, confidence: b.confidence, cameras: 1 };
             out.entry(b.key).or_default().push(checked(v, b.depth.as_slice()));
         }
     }
@@ -252,7 +245,7 @@ fn checked(mut v: Verdict, depth: &[Displacement]) -> Verdict {
         return v;
     }
     if sure.all(|d| v.state == State::Parked && d.speed > 3.5 || v.state == State::Moving && d.speed < 1.25) {
-        if v.joint {
+        if v.cameras > 1 {
             v.confidence = (v.confidence - 0.12).max(0.52);
         } else {
             (v.state, v.confidence) = (State::Unknown, 0.5);
@@ -307,13 +300,13 @@ fn policy(tracks: &Tracks, verdicts: &HashMap<Key, Vec<Verdict>>, cams: &[&Camer
             let pixels = !side && category.is_some() && a.flow_release.is_some_and(|f| r.t >= f - 0.35);
             let mut remove = state == State::Moving || state == State::Unknown && (lane || pixels);
             let best = verdicts.get(&key).into_iter().flatten().filter(|v| v.lo <= r.release && r.release <= v.hi).reduce(|a, b| {
-                if (b.cameras, b.joint, b.confidence) > (a.cameras, a.joint, a.confidence) { b } else { a }
+                if (b.cameras, b.confidence) > (a.cameras, a.confidence) { b } else { a }
             });
             if let Some(b) = best {
                 state = b.state;
                 remove = state == State::Moving || state == State::Unknown && lane;
             }
-            if state == State::Unknown && !best.is_some_and(|b| b.joint) && !side && shown.is_some_and(|(a, b)| a <= r.t && r.t <= b) {
+            if state == State::Unknown && !best.is_some_and(|b| b.cameras > 1) && !side && shown.is_some_and(|(a, b)| a <= r.t && r.t <= b) {
                 remove = true;
             }
             if state == State::Unknown && best.is_none() && explained && witness.iter().any(|w| w.1 != r.cam && (w.0 - r.t).abs() < 1.15) {
@@ -338,28 +331,22 @@ struct Frame {
 
 const LK: LkParams = LkParams { win: 21, levels: 3, iters: 30, eps: 0.01 };
 
-/// Mattes of one camera; returns counts and the runs of frames without support.
-fn camera(ws: &Space, c: usize, cam: &Camera, keep: &Keep, spans: &[[f64; 2]]) -> Result<serde_json::Value> {
+/// Mattes of one camera. Frames too far from any segmented one get none.
+fn camera(ws: &Space, c: usize, cam: &Camera, keep: &Keep, spans: &[[f64; 2]]) -> Result<()> {
     let table = Frames::load(ws, CAMS[c])?;
     let t: BTreeMap<usize, f64> = table.0.iter().map(|f| (f.n, f.t)).collect();
     let known: Vec<usize> = observe::masked(ws, c)?.into_iter().filter(|n| t.contains_key(n)).collect();
     let mut jobs: Vec<(usize, Vec<usize>)> = vec![];
-    let mut gaps: Vec<[usize; 2]> = vec![];
     for (&n, &tn) in t.iter().filter(|(_, t)| spans.iter().any(|s| **t >= s[0] && **t < s[1])) {
         let j = known.partition_point(|k| *k < n);
         let near: Vec<usize> = if known.get(j) == Some(&n) { vec![n] } else { known[j.saturating_sub(1)..(j + 1).min(known.len())].iter().copied().filter(|k| (t[k] - tn).abs() <= 0.34).collect() };
         if !near.is_empty() {
             jobs.push((n, near));
-        } else if let Some(g) = gaps.last_mut().filter(|g| g[1] + 1 == n) {
-            g[1] = n;
-        } else {
-            gaps.push([n, n]);
         }
     }
     let dir = ws.at(format!("maps/movers-v1/remove/{}", CAMS[c]));
     std::fs::create_dir_all(&dir)?;
     let blank = encode_png(&Gray::new(cam.width, cam.height, 1))?;
-    let mut nonempty = 0;
     for part in jobs.chunks(24) {
         let sources: BTreeSet<usize> = part.iter().flat_map(|j| j.1.iter().copied()).collect();
         let mattes: BTreeMap<usize, Gray> = sources.into_par_iter().filter_map(|k| keep.get(&(c, k)).map(|i| Ok((k, matte(ws, c, k, i)?)))).collect::<Result<_>>()?;
@@ -383,9 +370,7 @@ fn camera(ws: &Space, c: usize, cam: &Camera, keep: &Keep, spans: &[[f64; 2]]) -
                 Ok((n, Frame { pyramid: LkPyramid::new(&gray, LK.levels, LK.win), gray }))
             })
             .collect::<Result<_>>()?;
-        nonempty += moves
-            .into_par_iter()
-            .map(|(n, chains)| {
+        moves.into_par_iter().try_for_each(|(n, chains)| {
                 let mut out = Gray::new(GRID.0, GRID.1, 1);
                 for chain in chains {
                     let mut m = mattes[&chain[0]].clone();
@@ -395,23 +380,12 @@ fn camera(ws: &Space, c: usize, cam: &Camera, keep: &Keep, spans: &[[f64; 2]]) -
                     out.data.iter_mut().zip(&m.data).for_each(|(o, v)| *o |= v);
                 }
                 let any = out.data.iter().any(|v| *v > 0);
-                let png = if any { encode_png(&enlarge(&dilate(&out, &Element::ellipse(5, 5)), cam))? } else { blank.clone() };
-                write_atomic(&dir.join(format!("{n:06}.png")), &png)?;
-                Ok(any as usize)
-            })
-            .collect::<Result<Vec<_>>>()?
-            .iter()
-            .sum::<usize>();
+                let png = if any { encode_png(&cv::resize_nearest(&dilate(&out, &Element::ellipse(5, 5)), cam.width, cam.height))? } else { blank.clone() };
+                write_atomic(&dir.join(format!("{n:06}.png")), &png)
+            })?;
     }
-    let segmented = jobs.iter().filter(|j| j.1 == [j.0]).count();
-    Ok(serde_json::json!({"segmented": segmented, "propagated": jobs.len() - segmented, "nonempty": nonempty, "unsupported_runs": gaps}))
-}
-
-/// Nearest native pixels of a grid mask.
-fn enlarge(m: &Gray, cam: &Camera) -> Gray {
-    let axis = |n: usize, g: usize| -> Vec<usize> { (0..n).map(|i| ((i as f64 + 0.5) * g as f64 / n as f64) as usize).collect() };
-    let (xs, ys) = (axis(cam.width, GRID.0), axis(cam.height, GRID.1));
-    Gray::from_vec(cam.width, cam.height, 1, ys.iter().flat_map(|y| { let row = m.row(*y); xs.iter().map(|x| row[*x]) }).collect())
+    println!("movers: {}: {} masks to remove vehicles", cam.name, jobs.len());
+    Ok(())
 }
 
 /// Pixels of the given ids and the dark road under them.
@@ -455,7 +429,7 @@ fn warp(a: &Frame, b: &Frame, mask: &Gray) -> Gray {
         });
         // Nearest source pixel of every target pixel in the moved box.
         let det = m[0] * m[0] + m[1] * m[1];
-        let ends = bounds([(s.x0, s.y0), (s.x1, s.y0), (s.x0, s.y1), (s.x1, s.y1)].iter().map(|p| V2::from(solve::transform(&m, [p.0 as f64, p.1 as f64]))));
+        let ends = bounds([(s.x0, s.y0), (s.x1, s.y0), (s.x0, s.y1), (s.x1, s.y1)].iter().map(|p| V2::from(cv::transform(&m, [p.0 as f64, p.1 as f64]))));
         let clip = |v: f64, n: usize| v.clamp(0., n as f64) as usize;
         for y in clip(ends[1] - 2., h)..clip(ends[3] + 3., h) {
             for x in clip(ends[0] - 2., w)..clip(ends[2] + 3., w) {
@@ -470,14 +444,14 @@ fn warp(a: &Frame, b: &Frame, mask: &Gray) -> Gray {
     out
 }
 
-fn track_points(a: &Frame, b: &Frame, pts: &[[f32; 2]]) -> Option<Similarity> {
+fn track_points(a: &Frame, b: &Frame, pts: &[[f32; 2]]) -> Option<cv::Similarity> {
     let (p, q): (Vec<_>, Vec<_>) = lucas_kanade(&a.pyramid, &b.pyramid, pts, None, &LK).into_iter().zip(pts).filter_map(|(q, p)| Some((*p, q?))).unzip();
     let back = lucas_kanade(&b.pyramid, &a.pyramid, &q, None, &LK);
     let (p, q): (Vec<_>, Vec<_>) = p.into_iter().zip(q).zip(back).filter(|((p, _), r)| r.is_some_and(|r| (r[0] - p[0]).hypot(r[1] - p[1]) < 1.8)).map(|v| v.0).unzip();
     if p.len() < 3 {
         return None;
     }
-    similarity(&p, &q, 1.9).map(|m| m.0).filter(|m| { let d = m[0] * m[0] + m[1] * m[1]; 0.56 < d && d < 1.72 })
+    cv::similarity(&p, &q, 1.9, 2000).map(|m| m.0).filter(|m| { let d = m[0] * m[0] + m[1] * m[1]; 0.56 < d && d < 1.72 })
 }
 
 /// Shift with the highest normalised correlation of the box of a component (cv2 TM_CCOEFF_NORMED).
@@ -531,11 +505,11 @@ mod tests {
 
     #[test]
     fn depth_overrules_a_single_camera() {
-        let v = Verdict { lo: 0., hi: 1., state: State::Parked, confidence: 0.79, cameras: 1, joint: false };
+        let v = Verdict { lo: 0., hi: 1., state: State::Parked, confidence: 0.79, cameras: 1 };
         let d = |speed| Displacement { speed, reliable: true };
         assert_eq!(checked(v.clone(), &[d(5.)]).state, State::Unknown);
         assert_eq!(checked(v.clone(), &[d(0.5), d(5.)]).confidence, 0.79 + 0.04);
-        assert_eq!(checked(Verdict { joint: true, ..v }, &[d(5.)]).state, State::Parked);
+        assert_eq!(checked(Verdict { cameras: 2, ..v }, &[d(5.)]).state, State::Parked);
     }
 
     #[test]

@@ -17,44 +17,6 @@ fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-/// Least-squares similarity p -> q.
-fn similarity(p: &[[f64; 2]], q: &[[f64; 2]]) -> Option<Affine> {
-    let mean = |v: &[[f64; 2]]| -> [f64; 2] { std::array::from_fn(|k| v.iter().map(|x| x[k]).sum::<f64>() / v.len() as f64) };
-    let (mp, mq) = (mean(p), mean(q));
-    let (mut a, mut b, mut n) = (0., 0., 0.);
-    for (p, q) in p.iter().zip(q) {
-        let (x, y, u, v) = (p[0] - mp[0], p[1] - mp[1], q[0] - mq[0], q[1] - mq[1]);
-        a += x * u + y * v;
-        b += x * v - y * u;
-        n += x * x + y * y;
-    }
-    let (a, b) = (a / n, b / n);
-    (n > 1e-9).then(|| [[a, -b, mq[0] - a * mp[0] + b * mp[1]], [b, a, mq[1] - b * mp[0] - a * mp[1]]])
-}
-
-/// Similarity with the most points within `tol`, refined on them, and those points.
-fn ransac(p: &[[f64; 2]], q: &[[f64; 2]], tol: f64, rounds: usize) -> Option<(Affine, Vec<usize>)> {
-    let mut seed = 1u64; // fixed: the result must not change between runs
-    let mut draw = || {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        (seed >> 33) as usize % p.len()
-    };
-    let mut best = vec![];
-    for _ in 0..rounds {
-        let (i, j) = (draw(), draw());
-        let Some(a) = similarity(&[p[i], p[j]], &[q[i], q[j]]) else { continue };
-        let inliers: Vec<usize> = (0..p.len()).filter(|&k| dist(apply(&a, p[k]), q[k]) <= tol).collect();
-        if inliers.len() > best.len().max(1) {
-            best = inliers;
-        }
-    }
-    let pick = |v: &[[f64; 2]]| best.iter().map(|&k| v[k]).collect::<Vec<_>>();
-    if best.is_empty() {
-        return None;
-    }
-    similarity(&pick(p), &pick(q)).map(|a| (a, best))
-}
-
 /// Median misalignment in pixels before and after.
 pub type Fit = [f64; 2];
 
@@ -76,14 +38,17 @@ pub fn register(old: &Rgb, new: &Rgb, valid: &Gray) -> Option<(Affine, Fit)> {
     let wide = |v: [f32; 2]| v.map(|x| x as f64);
     let (p, q): (Vec<_>, Vec<_>) = (0..p.len())
         .filter_map(|i| {
-            let (p, q, r) = (wide(p[i]), wide(q[i]), wide(back[i]?));
-            (dist(r, p) < 0.85 && dist(q, p) < 11.).then_some((p, q))
+            let r = back[i]?;
+            (dist(wide(r), wide(p[i])) < 0.85 && dist(wide(q[i]), wide(p[i])) < 11.).then_some((p[i], q[i]))
         })
         .unzip();
     if p.len() < 5 {
         return None;
     }
-    let (mut m, inliers) = ransac(&p, &q, 1.2, 300)?;
+    let ([a, b, x, y], ok) = similarity(&p, &q, 1.2, 300)?;
+    let mut m = [[a, -b, x], [b, a, y]];
+    let inliers: Vec<usize> = (0..p.len()).filter(|&i| ok[i]).collect();
+    let (p, q): (Vec<_>, Vec<_>) = (p.into_iter().map(wide).collect(), q.into_iter().map(wide).collect());
     if inliers.len() < 5 || (inliers.len() as f64) < 0.32 * p.len() as f64 {
         return None;
     }

@@ -70,6 +70,9 @@ fn share(parts: Vec<(usize, Vec<Splat>)>, routes: &[KdTree<2>]) -> Vec<Splat> {
     all
 }
 
+/// EASE of viewer/src/scene/objects.ts, seconds.
+const FADE: f64 = 0.45;
+
 /// Join the finished windows (in time order) into one scene directory `out`, which must not exist: ground and
 /// atlas of the drive, moving objects of each window or else of the preview, and standing splats, each from the
 /// window whose route passes nearest. Each window comes with the time [a, b] it covers, which can be shorter than
@@ -103,15 +106,18 @@ pub fn merge(base: &Space, windows: &[(Space, [f64; 2])], out: &Path) -> Result<
         routes.push(KdTree::new(inside.map(|k| [drive.x[k], drive.y[k]]).collect()));
         // Half-open intervals: the end of a window belongs to it.
         let end = b + 1e-8;
-        movers.extend(ds_movers::models(&preview, done, a, &format!("p{i}"), out)?);
-        movers.extend(ds_movers::models(&w.at("work/run"), done.max(a), end, &format!("w{i}"), out)?);
+        // The viewer fades every object in and out; across a border the two copies of a car fade into each other.
+        if a > done {
+            movers.extend(ds_movers::models(&preview, done - FADE, a + FADE, &format!("p{i}"), out)?);
+        }
+        movers.extend(ds_movers::models(&w.at("work/run"), (done - FADE).max(a), end, &format!("w{i}"), out)?);
         done = end;
         let map: SceneMap = read_json(&w.at("work/run/fit/map.json"))?;
         for t in map.tiles.into_iter().filter(|t| t.layer == "objects") {
             banks.entry(t.id.clone()).or_default().push((i, t));
         }
     }
-    movers.extend(ds_movers::models(&preview, done, f64::INFINITY, "preview", out)?);
+    movers.extend(ds_movers::models(&preview, done - FADE, f64::INFINITY, "preview", out)?);
     write_json(&out.join("objects.json"), &json!({ "objects": movers }))?;
 
     let mut map: SceneMap = read_json(&ground.join("map.json"))?;

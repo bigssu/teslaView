@@ -206,8 +206,9 @@ impl Camera {
         Ok(c)
     }
 
+    /// Radius over focal length of the fisheye polynomial at angle `t`.
     #[inline]
-    fn radial(&self, t: f64) -> f64 {
+    pub fn radial(&self, t: f64) -> f64 {
         let [_, _, _, _, a, b, c, d] = self.params;
         let u = t * t;
         t * (1. + u * (a + u * (b + u * (c + u * d))))

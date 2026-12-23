@@ -40,7 +40,7 @@ impl Body<'_> {
         let proj = |w: V3| {
             let l = r.r.tr_mul(&w);
             let rho = l.x.hypot(l.y);
-            let f = lens(p, rho.atan2(l.z)) / rho.max(1e-12);
+            let f = cam.radial(rho.atan2(l.z)) / rho.max(1e-12);
             V2::new((l.x * f * p[0] + p[2]) / s.x, (l.y * f * p[1] + p[3]) / s.y)
         };
         let rot = rot_z(yaw);

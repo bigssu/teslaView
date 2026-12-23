@@ -684,3 +684,81 @@ pub fn lucas_kanade(a: &LkPyramid, b: &LkPyramid, pts: &[[f32; 2]], guess: Optio
         })
         .collect()
 }
+
+/// q = [a, -b; b, a] p + t, as (a, b, tx, ty).
+pub type Similarity = [f64; 4];
+
+pub fn transform(m: &Similarity, p: [f64; 2]) -> [f64; 2] {
+    [m[0] * p[0] - m[1] * p[1] + m[2], m[1] * p[0] + m[0] * p[1] + m[3]]
+}
+
+/// Least-squares similarity between point pairs. None if all `p` coincide.
+fn similarity_fit<'a>(pairs: impl Iterator<Item = (&'a [f32; 2], &'a [f32; 2])> + Clone) -> Option<Similarity> {
+    let n = pairs.clone().count() as f64;
+    let mut c = [0f64; 4];
+    pairs.clone().for_each(|(p, q)| [p[0], p[1], q[0], q[1]].iter().zip(&mut c).for_each(|(v, c)| *c += *v as f64 / n));
+    let (mut a, mut b, mut s) = (0., 0., 0.);
+    for (p, q) in pairs {
+        let (x, y, u, v) = (p[0] as f64 - c[0], p[1] as f64 - c[1], q[0] as f64 - c[2], q[1] as f64 - c[3]);
+        a += x * u + y * v;
+        b += x * v - y * u;
+        s += x * x + y * y;
+    }
+    (s > 0.).then(|| [a / s, b / s, c[2] - (a * c[0] - b * c[1]) / s, c[3] - (b * c[0] + a * c[1]) / s])
+}
+
+/// cv2.estimateAffinePartial2D (RANSAC, same random sequence) with at most `tries` tries: model and inliers.
+pub fn similarity(p: &[[f32; 2]], q: &[[f32; 2]], threshold: f64, tries: usize) -> Option<(Similarity, Vec<bool>)> {
+    let n = p.len();
+    if n < 2 {
+        return None;
+    }
+    let mut state = u64::MAX;
+    let mut uniform = || {
+        state = (state as u32 as u64).wrapping_mul(4164903690).wrapping_add(state >> 32);
+        (state as u32 % n as u32) as usize
+    };
+    let mut best: (usize, Vec<bool>) = (1, vec![]);
+    let (mut iter, mut limit) = (0, tries);
+    while iter < limit {
+        iter += 1;
+        let i = if n == 2 { 0 } else { uniform() };
+        let mut j = if n == 2 { 1 } else { uniform() };
+        while j == i {
+            j = uniform();
+        }
+        let Some(m) = similarity_fit([i, j].iter().map(|&k| (&p[k], &q[k]))) else { continue };
+        let ok: Vec<bool> = p.iter().zip(q).map(|(p, q)| {
+            let e = transform(&m, p.map(f64::from));
+            ((e[0] - q[0] as f64).powi(2) + (e[1] - q[1] as f64).powi(2)) as f32 <= (threshold * threshold) as f32
+        }).collect();
+        let good = ok.iter().filter(|v| **v).count();
+        if good > best.0 {
+            best = (good, ok);
+            let miss = 1. - (good as f64 / n as f64).powi(2);
+            if miss < f64::MIN_POSITIVE {
+                break;
+            }
+            let (num, den) = (0.01f64.ln(), miss.ln());
+            limit = if den >= 0. || -num >= limit as f64 * -den { limit } else { (num / den).round_ties_even() as usize };
+        }
+    }
+    let ok = best.1;
+    let m = similarity_fit(p.iter().zip(q).zip(&ok).filter(|v| *v.1).map(|v| v.0))?;
+    Some((m, ok))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn similarity_survives_outliers() {
+        let m = [1.1, 0.2, 5., -3.];
+        let p: Vec<[f32; 2]> = (0..30).map(|i| [(i * 37 % 100) as f32, (i * 61 % 90) as f32]).collect();
+        let q: Vec<[f32; 2]> = p.iter().enumerate().map(|(i, p)| if i % 3 == 0 { [i as f32, 200.] } else { transform(&m, p.map(f64::from)).map(|v| v as f32) }).collect();
+        let (r, ok) = similarity(&p, &q, 1., 2000).unwrap();
+        assert!(r.iter().zip(m).all(|(a, b)| (a - b).abs() < 1e-3), "{r:?}");
+        assert_eq!(ok.iter().filter(|v| **v).count(), 20);
+    }
+}

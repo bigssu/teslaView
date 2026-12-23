@@ -13,7 +13,7 @@ mod shape;
 mod solve;
 
 pub use bake::bake;
-pub use merge::{box_clear, models, Object, Objects, Shadow, Track};
+pub use merge::{box_clear, models, Object, Objects, Track};
 pub use removal::removal;
 
 use anyhow::{ensure, Context as _, Result};
@@ -239,16 +239,10 @@ fn project(cam: &Camera, x: V3) -> (V2, bool) {
         Some(uv) => (uv, cam.mask_at(uv)),
         None => {
             let rho = x.x.hypot(x.y);
-            (V2::new(cam.params[2], cam.params[3]) + V2::new(x.x * cam.params[0], x.y * cam.params[1]) * (lens(&cam.params, rho.atan2(x.z)) / rho.max(1e-300)), false)
+            (V2::new(cam.params[2], cam.params[3]) + V2::new(x.x * cam.params[0], x.y * cam.params[1]) * (cam.radial(rho.atan2(x.z)) / rho.max(1e-300)), false)
         }
     };
     (uv.component_div(&s), ok)
-}
-
-/// Radius over focal length of the fisheye polynomial.
-fn lens(p: &[f64; 8], t: f64) -> f64 {
-    let u = t * t;
-    t * (1. + u * (p[4] + u * (p[5] + u * (p[6] + u * p[7]))))
 }
 
 fn bounds(uv: impl Iterator<Item = V2>) -> [f64; 4] {

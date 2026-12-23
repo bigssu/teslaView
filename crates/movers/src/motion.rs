@@ -1,5 +1,5 @@
 //! Evidence from the photographs: pixels that move against the road, and an independent classifier.
-use crate::{solve::{similarity, transform}, *};
+use crate::*;
 use ds_ai::Request;
 use ds_core::{cv::*, img::Gray, npz::Array};
 use serde_json::json;
@@ -177,10 +177,10 @@ fn evidence(a: &Obs, b: &Obs, cls: Class, cam: &Camera, pa: &Picture, pb: &Pictu
         let guess: Vec<[f32; 2]> = bp.iter().map(|p| [p[0] + d[0] as f32, p[1] + d[1] as f32]).collect();
         let (p, q): (Vec<_>, Vec<_>) = matches(pa, pb, &bp, &guess, 1.5).into_iter().unzip();
         if p.len() >= 8 {
-            if let Some((m, ok)) = similarity(&p, &q, 2.1) {
+            if let Some((m, ok)) = cv::similarity(&p, &q, 2.1, 2000) {
                 if ok.iter().filter(|v| **v).count() as f64 >= (0.45 * p.len() as f64).max(7.) {
                     background = Some(V2::from(median_of(moved.iter().map(|(p, q, _)| {
-                        let e = transform(&m, [p.x, p.y]);
+                        let e = cv::transform(&m, [p.x, p.y]);
                         [q.x - e[0], q.y - e[1]]
                     }))).norm());
                 }

@@ -1,7 +1,7 @@
 //! `objects.json`, and joining the objects of several workspaces into one scene.
 use crate::{fit::Motion, *};
 use anyhow::{bail, Context};
-use ds_core::ply::{self, Splat, C0};
+use ds_core::ply::{Splat, C0};
 use std::{fs, path::Path as FsPath};
 
 /// Pose of the ground contact under the body centre, sampled at 36 Hz.
@@ -49,19 +49,11 @@ impl Track {
     }
 }
 
-/// Soft shadow the viewer draws on the road.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Shadow {
-    pub shape: String,
-    pub offset_xyz: [f64; 3],
-    pub sigma_xy_m: [f64; 2],
-    pub peak_opacity: f64,
-}
-
 /// One entry of `objects.json`. Files are relative to it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Object {
     pub id: String,
+    /// Colour and class, where the paint is unambiguous. Without it the viewer loads the whole model for its colour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub class: Class,
@@ -73,11 +65,6 @@ pub struct Object {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub predicted_file: Option<String>,
     pub track: Track,
-    pub contact_shadow: Shadow,
-    #[serde(default)]
-    pub paint_samples: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub paint_rgb: Option<[f64; 3]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -85,7 +72,7 @@ pub struct Objects {
     pub objects: Vec<Object>,
 }
 
-/// Objects of `src/objects.json` seen in [lo, hi), renamed `<tag>-<id>` and named by their paint.
+/// Objects of `src/objects.json` seen in [lo, hi), renamed `<tag>-<id>`.
 /// Their models are linked (or copied) into `dst/objects`.
 pub fn models(src: &FsPath, lo: f64, hi: f64, tag: &str, dst: &FsPath) -> Result<Vec<Object>> {
     fs::create_dir_all(dst.join("objects"))?;
@@ -94,31 +81,10 @@ pub fn models(src: &FsPath, lo: f64, hi: f64, tag: &str, dst: &FsPath) -> Result
         if !o.track.valid() {
             bail!("object {}: broken track", o.id);
         }
-        o.track = o.track.select(lo, hi);
+        // A double that `bake` retired ends before its track does.
+        o.track = o.track.select(lo, hi.min(o.t_last + 1e-6));
         if o.track.t.len() < 2 {
             continue;
-        }
-        let [l, w, h] = o.size;
-        let small = matches!(o.class, Class::Person | Class::Bicycle | Class::Motorcycle);
-        if !(l > if small { 0.2 } else { 0.8 } && l < 25. && w > 0.35 && w < 4. && h > 0.4 && h < 5.) {
-            bail!("object {}: invalid physical box {:?}", o.id, o.size);
-        }
-        let pts = ply::read(&src.join(&o.file))?;
-        let floor = pts.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min);
-        let side: Vec<&Splat> = pts
-            .iter()
-            .filter(|p| {
-                let z = (p[2] - floor) as f64;
-                z >= 0.35 * h && z <= 0.62 * h && p[1].abs() as f64 >= 0.3 * w && p[9] as f64 >= (0.4f64 / 0.6).ln()
-            })
-            .collect();
-        o.paint_samples = side.len();
-        if side.len() >= 50 && !matches!(o.class, Class::Person | Class::Bicycle) {
-            let rgb = median_of(side.iter().map(|p| [p[6] as f64, p[7] as f64, p[8] as f64])).map(|v| (0.5 + C0 * v).clamp(0., 1.));
-            o.paint_rgb = Some(rgb);
-            if let Some(c) = paint(rgb) {
-                o.name = Some(format!("{c} {}", serde_json::to_value(o.class)?.as_str().unwrap_or_default()));
-            }
         }
         o.id = format!("{tag}-{}", o.id);
         (o.t_first, o.t_last) = (o.track.t[0], o.track.t[o.track.t.len() - 1]);
@@ -133,6 +99,24 @@ pub fn models(src: &FsPath, lo: f64, hi: f64, tag: &str, dst: &FsPath) -> Result
         bag.push(o);
     }
     Ok(bag)
+}
+
+/// "white car": the paint on the flanks of a model, if enough of them was seen.
+pub fn name(class: Class, pts: &[Splat]) -> Option<String> {
+    let [_, w, h] = class.size();
+    let floor = pts.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min);
+    let side: Vec<&Splat> = pts
+        .iter()
+        .filter(|p| {
+            let z = (p[2] - floor) as f64;
+            z >= 0.35 * h && z <= 0.62 * h && p[1].abs() as f64 >= 0.3 * w && p[9] as f64 >= (0.4f64 / 0.6).ln()
+        })
+        .collect();
+    if side.len() < 50 || matches!(class, Class::Person | Class::Bicycle) {
+        return None;
+    }
+    let rgb = median_of(side.iter().map(|p| [p[6] as f64, p[7] as f64, p[8] as f64])).map(|v| (0.5 + C0 * v).clamp(0., 1.));
+    Some(format!("{} {}", paint(rgb)?, serde_json::to_value(class).ok()?.as_str()?))
 }
 
 /// Colour name, only when unambiguous; the viewer grades the measured colour itself.
@@ -190,8 +174,7 @@ mod tests {
             // Turns through +-pi while driving at 10 m/s.
             track.push(i as f64 * 0.1, V3::new(i as f64, 0., 0.), wrap(3. + 0.03 * i as f64), 0);
         }
-        let contact_shadow = Shadow { shape: String::new(), offset_xyz: [0.; 3], sigma_xy_m: [1.; 2], peak_opacity: 0.3 };
-        Object { id: "7".into(), name: None, class: Class::Car, size: [4.6, 1.9, 1.6], t_first: 0., t_last: 1., file: "objects/7.ply".into(), predicted_file: None, track, contact_shadow, paint_samples: 0, paint_rgb: None }
+        Object { id: "7".into(), name: None, class: Class::Car, size: [4.6, 1.9, 1.6], t_first: 0., t_last: 1., file: "objects/7.ply".into(), predicted_file: None, track }
     }
 
     fn splat(p: [f32; 3], t: f32, rgb: f64) -> Splat {
@@ -210,20 +193,29 @@ mod tests {
     }
 
     #[test]
-    fn objects_are_cut_renamed_and_named() {
+    fn paint_is_named_only_when_clear() {
+        let mut pts: Vec<Splat> = (0..60).map(|i| splat([0.01 * i as f32, 0.9, 0.8], 0., 0.9)).collect();
+        assert_eq!(name(Class::Car, &pts), None);
+        pts.push(splat([0.; 3], 0., 0.1));
+        assert_eq!(name(Class::Car, &pts).as_deref(), Some("white car"));
+        assert_eq!((paint([0.8, 0.3, 0.2]), paint([0.6, 0.5, 0.4])), (Some("red"), None));
+    }
+
+    #[test]
+    fn objects_are_cut_and_renamed() {
         let root = std::env::temp_dir().join(format!("ds-movers-{}", std::process::id()));
         let (src, dst) = (root.join("a"), root.join("b"));
         fs::create_dir_all(src.join("objects")).unwrap();
-        let mut pts: Vec<Splat> = (0..60).map(|i| splat([0.01 * i as f32, 0.9, 0.8], 0., 0.9)).collect();
-        pts.push(splat([0.; 3], 0., 0.1));
-        ply::write(&src.join("objects/7.ply"), &pts).unwrap();
+        fs::write(src.join("objects/7.ply"), "model").unwrap();
         write_json(&src.join("objects.json"), &Objects { objects: vec![object()] }).unwrap();
         let v = models(&src, 0.25, 0.65, "w1", &dst).unwrap();
         let o = &v[0];
-        assert_eq!((o.id.as_str(), o.name.as_deref(), o.paint_samples, o.track.t.len(), o.file.as_str()), ("w1-7", Some("white car"), 60, 4, "objects/w1-7.ply"));
+        assert_eq!((o.id.as_str(), o.track.t.len(), o.file.as_str()), ("w1-7", 4, "objects/w1-7.ply"));
         assert!(dst.join(&o.file).exists() && (o.t_first - 0.3).abs() < 1e-9);
         assert!(models(&src, 1.0, 9., "p", &dst).unwrap().is_empty());
+        // Retired at 0.5 s.
+        write_json(&src.join("objects.json"), &Objects { objects: vec![Object { t_last: 0.5, ..object() }] }).unwrap();
+        assert_eq!(models(&src, 0.25, 9., "w2", &dst).unwrap()[0].track.t.len(), 3);
         fs::remove_dir_all(root).unwrap();
-        assert_eq!((paint([0.8, 0.3, 0.2]), paint([0.6, 0.5, 0.4])), (Some("red"), None));
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! Each cell keeps its best photograph and a record of when it was seen. A dense skin of native pixels
 //! lies on top. Parts never seen go to a second, predicted model.
-use crate::{merge::{Object, Objects, Shadow}, shape::{samples, Material, Samples}, *};
+use crate::{merge::{name, Object, Objects}, shape::{samples, Material, Samples}, *};
 use anyhow::Context as _;
 use ds_core::{cv::Element, img::{Gray, ImgF}, kd::KdTree, photo::{factor, Photometry}, ply::{self, Splat, C0}};
 use std::{collections::HashMap, fs};
@@ -45,7 +45,7 @@ fn object(ws: &Space, a: &Actor, cams: &[&Camera; 6], ph: &Photometry) -> Result
     } else {
         (0..e.len()).map(|k| Surface::new(e[k].1, e[k].0, e.get(k + 1).map_or(OPEN, |n| n.0))).filter(|s| path.scan.iter().any(|p| s.covers(p.t))).collect()
     };
-    let mut skin = Skin::default();
+    let mut skin = Skin::new(end - first);
     for r in &a.rows {
         let wanted: Vec<_> = surfaces.iter_mut().filter_map(|s| s.pose(r, &path.scan).map(|p| (s, p))).collect();
         let over = skin.pose(r, &path.scan, end);
@@ -74,21 +74,16 @@ fn object(ws: &Space, a: &Actor, cams: &[&Camera; 6], ph: &Photometry) -> Result
     for v in [&mut track.t, &mut track.x, &mut track.y, &mut track.z, &mut track.yaw] {
         v.iter_mut().for_each(|v| *v = (*v * 1e6).round_ties_even() / 1e6);
     }
-    let size = cls.size();
-    let round = |v: f64| (v * 1e3).round_ties_even() / 1e3;
     Ok(Some(Object {
         id: a.id.to_string(),
-        name: None,
+        name: name(cls, &seen),
         class: cls,
-        size,
+        size: cls.size(),
         t_first: start,
         t_last: end,
         file: file(""),
         predicted_file: Some(file(".pred")),
         track,
-        contact_shadow: Shadow { shape: "elliptical-gaussian".into(), offset_xyz: [0., 0., 0.015], sigma_xy_m: [round(size[0] * 0.33), round(size[1] * 0.39)], peak_opacity: 0.32 },
-        paint_samples: 0,
-        paint_rgb: None,
     }))
 }
 
@@ -520,25 +515,26 @@ fn material(cls: Class, p: V3, n: V3, m: Material, glass: bool, paint: [f64; 3],
 
 /// Dense native pixels lifted onto the visible surface: never a billboard, always registered to the body.
 struct Skin {
-    // shortcut: all patches of an object stay in memory (0.7 MB per photograph); write them out one by
-    // one when objects are followed for many minutes.
+    // shortcut: all patches of an object stay in memory (up to 0.7 MB per photograph); write them out one
+    // by one if 500 photographs per camera are too few for a car followed for minutes.
     patches: Vec<Vec<Splat>>,
+    /// Seconds between two photographs of one camera.
+    spacing: f64,
     /// Newest patch by camera, direction and class.
     active: HashMap<(usize, usize, Class), usize>,
     last: [f64; 6],
     bodies: HashMap<Class, Samples>,
 }
 
-impl Default for Skin {
-    fn default() -> Self {
-        Self { patches: vec![], active: HashMap::new(), last: [-1e3; 6], bodies: HashMap::new() }
-    }
-}
-
 impl Skin {
+    /// For an object followed for so many seconds.
+    fn new(seconds: f64) -> Self {
+        Self { patches: vec![], spacing: (seconds / 500.).max(0.12), active: HashMap::new(), last: [-1e3; 6], bodies: HashMap::new() }
+    }
+
     fn pose(&self, r: &Obs, scan: &[Scan], end: f64) -> Option<Scan> {
         let small = (r.bb[2] - r.bb[0]).min(r.bb[3] - r.bb[1]) < 9.;
-        if small || r.release > end || r.release - self.last[r.cam] < 0.12 { None } else { displayed(scan, r.release, 0.35) }
+        if small || r.release > end || r.release - self.last[r.cam] < self.spacing { None } else { displayed(scan, r.release, 0.35) }
     }
 
     fn add(&mut self, r: &Obs, s: Scan, path: &Path, cam: &Camera, pic: &Picture) {
