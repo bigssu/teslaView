@@ -151,17 +151,12 @@ fn clips(out: &Path, p: &Params, clip_seconds: f64) -> Result<()> {
     Ok(())
 }
 
-#[derive(Deserialize)]
-struct Keyframes {
-    frames: BTreeMap<String, Vec<Keyframe>>,
-}
-
 /// Masks and depth on the 724x469 grid, in the format of the segmentation and depth stages.
 fn ai(root: &Path, clips: &Path) -> Result<()> {
     let p: Params = read_json(&clips.join("truth/synth.json"))?;
     let rig = Rig::load(&clips.join("truth/rig.json"))?;
     let world = World::new(p.seconds, p.seed);
-    let kf: Keyframes = read_json(&root.join("depth/keyframes.json")).context("select keyframes first")?;
+    let kf = Keyframes::load(&Space::new(root)).context("select keyframes first")?;
     let (w, h) = (724, 469);
     for (cam, frames) in &kf.frames {
         let c = &rig[cam];

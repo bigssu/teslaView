@@ -24,8 +24,12 @@ right, y down, z forward; pixel centres (0.5, 0.5) (COLMAP). See `ds_core::geom`
 
 ## Code
 
-* `crates/<stage>`: `pub fn run(root: &Path, …) -> Result<()>` per stage, called by `crates/cli`. `root` is the
-  drive workspace; never use the current directory or environment variables for data.
+* Stage entry points: `pub fn <stage>(ws: &Space, …) -> Result<()>`, called by `crates/cli`. Every path goes through
+  `ws.at("relative/path")`; never use the current directory or environment variables for data.
+* Preview stages run once on the drive's workspace. Full-quality stages run once per window (at most 24 s) on a
+  window workspace: its `inventory.json` has one entry in `windows`, it reads shared outputs of the drive through
+  `Space`, and there is no `full/` or `chunk-0000/` level. The full-quality path is the original's *progressive* one
+  (`progressive.py`, `growing.py`, `parity.py`, i.e. the stitch v5 recipe).
 * Reuse `ds_core` (geom, cv, img, npz, ply, kd, drive, util). Add a kernel there only if two crates need it.
 * `rayon` for parallel loops; results must not depend on the thread count.
 * Windows native: no symlinks, no shell tools, no compiling at run time, no C libraries. `std::path` only.

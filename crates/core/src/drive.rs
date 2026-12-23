@@ -2,7 +2,59 @@
 use crate::{npz::Npz, util::*};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::{Path, PathBuf}};
+use std::{collections::BTreeMap, path::PathBuf};
+
+/// Stage outputs of the whole drive that every full-quality window reads.
+const SHARED: [&str; 9] = [
+    "data",
+    "calib",
+    "poses",
+    "photo",
+    "work/poses",
+    "work/road",
+    "work/run/atlas",
+    "maps/ground-work",
+    "scene/road-",
+];
+
+/// Workspace of a stage. A full-quality window has its own root and reads the drive's shared
+/// outputs from `base` (the original pipeline linked them in; Windows restricts symlinks).
+#[derive(Clone, Debug)]
+pub struct Space {
+    pub root: PathBuf,
+    pub base: Option<PathBuf>,
+}
+
+impl Space {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into(), base: None }
+    }
+    /// Location of a workspace-relative path ('/' separated), for reading or writing.
+    pub fn at(&self, rel: impl AsRef<str>) -> PathBuf {
+        let rel = rel.as_ref();
+        match &self.base {
+            Some(b) if SHARED.iter().any(|s| rel.starts_with(s)) => b.join(rel),
+            _ => self.root.join(rel),
+        }
+    }
+}
+
+/// `inventory.json`, the part the reconstruction stages use.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Windows {
+    /// Intervals in which the car moves.
+    pub moving: Vec<[f64; 2]>,
+    /// Overlapping processing windows. A full-quality workspace has exactly one.
+    pub windows: Vec<[f64; 2]>,
+    /// Hull of the processed time.
+    pub window: [f64; 2],
+}
+
+impl Windows {
+    pub fn load(ws: &Space) -> Result<Self> {
+        read_json(&ws.at("inventory.json"))
+    }
+}
 
 /// Telemetry carried by one exposure's SEI message. Protobuf omits zero-valued fields.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -86,8 +138,8 @@ pub struct Timeline {
 }
 
 impl Timeline {
-    pub fn load(root: &Path) -> Result<Self> {
-        let z = Npz::open(&root.join("data/drive/timeline.npz"))?;
+    pub fn load(ws: &Space) -> Result<Self> {
+        let z = Npz::open(&ws.at("data/drive/timeline.npz"))?;
         let (x, y) = (z.f64("x")?, z.f64("y")?);
         let mut odo = vec![0.];
         for i in 1..x.len() {
@@ -108,8 +160,8 @@ impl Timeline {
 pub struct Frames(pub Vec<Frame>);
 
 impl Frames {
-    pub fn load(root: &Path, cam: &str) -> Result<Self> {
-        let v: Vec<Frame> = read_json(&root.join(format!("data/drive/cams/{cam}.json")))?;
+    pub fn load(ws: &Space, cam: &str) -> Result<Self> {
+        let v: Vec<Frame> = read_json(&ws.at(format!("data/drive/cams/{cam}.json")))?;
         ensure!(!v.is_empty(), "camera {cam} has no frames");
         Ok(Self(v))
     }
@@ -128,8 +180,8 @@ impl Frames {
     }
 }
 
-pub fn frame_path(root: &Path, cam: &str, n: usize) -> PathBuf {
-    root.join(format!("data/drive/frames/{cam}/{n:06}.jpg"))
+pub fn frame_path(ws: &Space, cam: &str, n: usize) -> PathBuf {
+    ws.at(format!("data/drive/frames/{cam}/{n:06}.jpg"))
 }
 
 /// One entry of `depth/keyframes.json`.
@@ -143,6 +195,18 @@ pub struct Keyframe {
     pub speed: f64,
     /// "distance" or "time" (added while slow or stopped; static maps skip these).
     pub kind: String,
+}
+
+/// `depth/keyframes.json`, by camera.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Keyframes {
+    pub frames: BTreeMap<String, Vec<Keyframe>>,
+}
+
+impl Keyframes {
+    pub fn load(ws: &Space) -> Result<Self> {
+        read_json(&ws.at("depth/keyframes.json"))
+    }
 }
 
 /// Instance record of `masks/dyn/<cam>/<n>.json`.

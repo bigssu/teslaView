@@ -404,15 +404,14 @@ pub struct Trajectory {
 }
 
 impl Trajectory {
-    /// `poses/<name>.npz`, or the dead-reckoned `data/drive/timeline.npz` when it does not exist.
+    /// Planar motion from telemetry alone.
+    pub fn dead_reckoned(tl: &crate::drive::Timeline) -> Result<Self> {
+        let poses = (0..tl.t.len()).map(|i| Pose::new(rot_z(tl.yaw[i]), V3::new(tl.x[i], tl.y[i], 0.))).collect();
+        Self::new(tl.t.clone(), poses)
+    }
+
+    /// `poses/ego.npz` (whole-drive fit) or `poses/ego_causal.npz` (past frames only).
     pub fn load(path: &Path) -> Result<Self> {
-        if !path.exists() {
-            let root = path.parent().and_then(Path::parent).context("bad trajectory path")?;
-            let d = Npz::open(&root.join("data/drive/timeline.npz"))?;
-            let (x, y, yaw) = (d.f64("x")?, d.f64("y")?, d.f64("yaw")?);
-            let poses = (0..x.len()).map(|i| Pose::new(rot_z(yaw[i]), V3::new(x[i], y[i], 0.))).collect();
-            return Self::new(d.f64("t")?, poses);
-        }
         let d = Npz::open(path)?;
         let m = d.f64("T_world_ego")?;
         let mut tr = Self::new(d.f64("t")?, m.chunks_exact(16).map(Pose::from_flat).collect())?;
