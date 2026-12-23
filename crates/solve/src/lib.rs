@@ -288,6 +288,10 @@ impl<F: Factor> Problem<F> {
         let damp = |h: f64, s: f64, radius: f64| (h / s).clamp(1e-6, 1e32) * s / radius;
         let (mut radius, mut shrink, mut invalid) = (1e4, 2., 0);
         for _ in 0..iterations {
+            // Ceres' gradient tolerance: a start at the solution has no step that improves it.
+            if g.iter().chain(elims.iter().flatten().flat_map(|e| &e.g)).all(|v| v.abs() <= 1e-10) {
+                break;
+            }
             sum.iterations += 1;
             // Reduced system: subtract each landmark's contribution.
             let work = |(c, range): (usize, &std::ops::Range<usize>)| {
