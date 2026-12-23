@@ -182,6 +182,22 @@ export class Car {
     const gltf = await loader.loadAsync(url);
     const model = gltf.scene;
     this.model = model;
+    // The wheels turn about the middle of their tyres. In the file their nodes carry the packed mesh's scale and
+    // offset, and the rear ones hold a part larger than the tyre: the wheel arch, which belongs to the body.
+    for (const id of ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]) {
+      const packed = model.getObjectByName(id)!;
+      const box = (o: THREE.Object3D) => new THREE.Box3().setFromObject(o);
+      const tyre = box(packed.children.find((o) => ((o as THREE.Mesh).material as THREE.Material).name === "Tire1Mtl")!);
+      const hub = new THREE.Group();
+      hub.position.copy(tyre.getCenter(new THREE.Vector3()));
+      model.add(hub);
+      for (const part of [...packed.children]) {
+        part.name = "";
+        (box(part).max.z > tyre.max.z + 0.03 ? model : hub).attach(part);
+      }
+      packed.removeFromParent();
+      hub.name = id;
+    }
     model.traverse((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh) return;

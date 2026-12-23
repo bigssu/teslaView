@@ -287,7 +287,7 @@ function buildBody(pr: Profile, L: number, W: number, H: number) {
 export type VehicleSpec = { kind: VehicleKind; dims: [number, number, number]; paint: Paint; parked: boolean };
 export type VehicleState = { x: number; y: number; z: number; yaw: number; speed: number; accel: number; dist: number; yawRate: number; fade: number };
 
-const TYRE_R = 0.37;
+const TYRE_R = 0.345;
 /** the saloon model (a Model 3): half length and centre ahead of the rear axle (m) */
 const SALOON = { halfL: 2.355, centreX: 1.365 };
 
