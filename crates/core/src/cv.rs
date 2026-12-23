@@ -67,7 +67,8 @@ pub fn resize_nearest<T: Pix>(m: &Img<T>, w: usize, h: usize) -> Img<T> {
 /// One output sample per entry: (first source index, weights).
 type Taps = Vec<(usize, Vec<f32>)>;
 
-fn separable<T: Pix>(m: &Img<T>, tx: &Taps, ty: &Taps) -> Img<T> {
+/// `bias` is added to every result before rounding.
+fn separable<T: Pix>(m: &Img<T>, tx: &Taps, ty: &Taps, bias: f32) -> Img<T> {
     let (w, h, c) = (tx.len(), ty.len(), m.c);
     let mut o = Img::new(w, h, c);
     o.data.par_chunks_mut((w * c).max(1)).enumerate().for_each(|(y, out)| {
@@ -79,7 +80,7 @@ fn separable<T: Pix>(m: &Img<T>, tx: &Taps, ty: &Taps) -> Img<T> {
         for (x, (x0, wx)) in tx.iter().enumerate() {
             for k in 0..c {
                 let s: f32 = wx.iter().enumerate().map(|(i, &v)| v * col[(x0 + i) * c + k]).sum();
-                out[x * c + k] = T::of(s);
+                out[x * c + k] = T::of(s + bias);
             }
         }
     });
@@ -103,7 +104,7 @@ pub fn resize_linear<T: Pix>(m: &Img<T>, w: usize, h: usize) -> Img<T> {
             })
             .collect()
     };
-    separable(m, &taps(w, m.w), &taps(h, m.h))
+    separable(m, &taps(w, m.w), &taps(h, m.h), 0.)
 }
 
 /// cv2.INTER_AREA: box average when shrinking, linear when either side grows.
@@ -126,7 +127,9 @@ pub fn resize_area<T: Pix>(m: &Img<T>, w: usize, h: usize) -> Img<T> {
             })
             .collect()
     };
-    separable(m, &taps(w, m.w), &taps(h, m.h))
+    // Halving integers, OpenCV rounds quarters, and one half goes up instead of to even.
+    let halved = (m.w, m.h) == (2 * w, 2 * h) && std::mem::size_of::<T>() < 4;
+    separable(m, &taps(w, m.w), &taps(h, m.h), if halved { 0.125 } else { 0. })
 }
 
 #[derive(Clone, Copy, PartialEq)]

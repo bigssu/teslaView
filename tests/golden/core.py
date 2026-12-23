@@ -37,6 +37,7 @@ np.savez(
     gray=cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), g2=g2, blob=blob, mx=mx, my=my,
     jpg_rgb=cv2.imread(str(out / "rgb.jpg"))[:, :, ::-1], jpg_gray=cv2.imread(str(out / "rgb.jpg"), 0),
     area=cv2.resize(rgb, (117, 83), interpolation=cv2.INTER_AREA),
+    half=cv2.resize(rgb, (w // 2, h // 2), interpolation=cv2.INTER_AREA),
     linear=cv2.resize(rgb, (417, 283), interpolation=cv2.INTER_LINEAR),
     near=cv2.resize(rgb, (117, 283), interpolation=cv2.INTER_NEAREST),
     gauss=cv2.GaussianBlur(f, (0, 0), 2.3), box=cv2.blur(f, (7, 7)),

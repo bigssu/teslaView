@@ -36,6 +36,7 @@ fn opencv_kernels() {
     check("jpg_rgb", u(read_rgb(&d.join("rgb.jpg")).unwrap()), 1., 12.);
     check("jpg_gray", u(read_gray(&d.join("rgb.jpg")).unwrap()), 0.2, 2.);
     check("area", u(resize_area(&rgb, 117, 83)), 0.01, 1.);
+    check("half", u(resize_area(&rgb, 160, 120)), 0., 0.);
     // cv2 rounds 8-bit bilinear weights to 11 bits; one level of difference is expected.
     check("linear", u(resize_linear(&rgb, 417, 283)), 0.2, 1.);
     check("near", u(resize_nearest(&rgb, 117, 283)), 0., 0.);
