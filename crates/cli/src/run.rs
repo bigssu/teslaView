@@ -14,6 +14,7 @@ use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
+    process::Command,
     time::{Instant, UNIX_EPOCH},
 };
 
@@ -158,6 +159,11 @@ pub fn run(home: &Path, a: RunArgs) -> Result<()> {
     let bounds = a.window.as_deref().map(|w| [w[0], w[1]]);
     ensure!(bounds.is_none_or(|w| 0. <= w[0] && w[0] < w[1]), "--window needs two times, the first one smaller");
     let tools = Tools { ffmpeg: a.ffmpeg, cuda: !a.no_cuda };
+    // Say now, not in an hour, that something is not installed.
+    let ffmpeg = Command::new(&tools.ffmpeg).arg("-version").output();
+    ensure!(ffmpeg.is_ok_and(|o| o.status.success()), "{} does not start; install it with: winget install Gyan.FFmpeg", tools.ffmpeg.display());
+    Worker::start(home)?;
+
     let start = Instant::now();
     let mut r = Runner { home: home.into(), dir: dir.clone(), state };
 
@@ -213,38 +219,27 @@ struct Clip {
 }
 
 /// The standing scene and the video, window by window. Every finished part is published at once.
+/// A part that fails is left out and reported at the end.
 fn full(r: &mut Runner, base: &Space, name: &str, inv: &Inventory, clips: Selection, preview: u64, tools: &Tools) -> Result<()> {
     let rows = schedule(&inv.windows, clips);
-    let last = inv.windows.len() - 1;
-    let scene = |r: &Runner, i: usize| r.dir.join(format!("scene-{i:03}"));
+    let mut failed = vec![];
     let mut windows: Vec<(Space, [f64; 2])> = vec![];
     let mut videos: Vec<PathBuf> = vec![];
     let mut merged = preview;
     let mut previous: Option<(f64, u64, PathBuf)> = None;
+    let mut latest = None;
     for (i, &window) in inv.windows.iter().enumerate() {
-        println!("window {} of {}: {:.1} to {:.1} s", i + 1, last + 1, window[0], window[1]);
+        println!("window {} of {}: {:.1} to {:.1} s", i + 1, inv.windows.len(), window[0], window[1]);
         let label = |s: &str| format!("w{i:03}/{s}");
         let ws = Space { root: r.dir.join(format!("w{i:03}")), base: Some(base.root.clone()) };
-        let moving = support(&inv.windows, i);
-        let hull = [moving[0][0], moving[moving.len() - 1][1]];
-        let mut key = r.step(&label("production"), (preview, bits(&moving)), |h| {
-            write_json(&ws.at("inventory.json"), &Windows { moving: moving.clone(), windows: vec![hull], window: hull })?;
-            ds_perceive::keyframes(&ws, 0.5)?;
-            let mut worker = Worker::start(h)?;
-            ds_perceive::masks(&ws, &mut worker)?;
-            ds_perceive::depth(&ws, &mut worker)
-        })?;
-        key = r.step(&label("removal"), key, |h| {
-            ds_movers::track(&ws, &mut Worker::start(h)?)?;
-            ds_movers::removal(&ws)
-        })?;
-        key = r.step(&label("teacher"), key, |_| {
-            ds_livemap::audit(&ws)?;
-            ds_livemap::sky(&ws)?;
-            ds_livemap::teacher(&ws)
-        })?;
-        key = r.step(&label("optimize"), key, |_| ds_stitch::fit(&ws))?;
-        key = r.step(&label("attach"), key, |_| ds_movers::bake(&ws))?;
+        let key = match reconstruct(r, &ws, &format!("w{i:03}"), &support(&inv.windows, i), preview) {
+            Ok(key) => key,
+            Err(e) => {
+                eprintln!("left out: {e:#}");
+                failed.push(format!("{e:#}"));
+                continue;
+            }
+        };
         windows.push((ws.clone(), window));
 
         let mut parts = vec![];
@@ -261,39 +256,79 @@ fn full(r: &mut Runner, base: &Space, name: &str, inv: &Inventory, clips: Select
                 before: before.map(|b| b.2),
             };
             previous = Some((c.to, stage_key(&c.label, c.inputs), c.dir.clone()));
-            videos.push(c.dir.clone());
             parts.push(c);
         }
-        let shown = videos.len() - parts.len();
-        let out = scene(r, i);
+        let done = |r: &Runner, c: &Clip| r.is_done(&c.label, stage_key(&c.label, c.inputs));
+        let out = r.dir.join(format!("scene-{i:03}"));
         let inputs = (merged, key);
         merged = stage_key(&label("merge"), inputs);
-        // The scene of a finished window has been replaced by that of the next one.
-        if i < last && r.is_done(&label("merge"), merged) && parts.iter().all(|c| r.is_done(&c.label, stage_key(&c.label, c.inputs))) {
-            continue;
-        }
         if !out.exists() {
+            // Replaced by the scene of a later window, which is fine once this window's video is done.
+            if i + 1 < inv.windows.len() && r.is_done(&label("merge"), merged) && parts.iter().all(|c| done(r, c)) {
+                videos.extend(parts.into_iter().map(|c| c.dir));
+                continue;
+            }
             r.state.done.remove(&label("merge"));
         }
         r.step(&label("merge"), inputs, |h| {
             publish::remove(&out)?;
             ds_stitch::merge(base, &windows, &out)?;
             finish(&out, inv)?;
-            publish::publish(h, name, &out, &videos[..shown])
+            publish::publish(h, name, &out, &videos)
         })?;
-        if i > 0 {
-            publish::remove(&scene(r, i - 1))?;
+        for old in 0..i {
+            publish::remove(&r.dir.join(format!("scene-{old:03}")))?;
         }
-        for (k, c) in parts.iter().enumerate() {
-            r.step(&c.label, c.inputs, |h| {
+        for c in parts {
+            let made = r.step(&c.label, c.inputs, |h| {
                 publish::remove(&c.dir)?;
-                ds_chase::render(&ws, &out, c.from, c.to, c.before.as_deref(), &c.dir, &mut Worker::start(h)?, tools)?;
-                publish::publish(h, name, &out, &videos[..shown + k + 1])
-            })?;
+                let before = c.before.as_deref().filter(|b| b.exists());
+                ds_chase::render(&ws, &out, c.from, c.to, before, &c.dir, &mut Worker::start(h)?, tools)?;
+                Ok(())
+            });
+            match made {
+                Ok(_) => videos.push(c.dir),
+                Err(e) => {
+                    eprintln!("left out: {e:#}");
+                    failed.push(format!("{e:#}"));
+                    publish::remove(&c.dir)?;
+                }
+            }
+            publish::publish(&r.home, name, &out, &videos)?;
         }
+        latest = Some(out);
     }
-    // Another choice of clips may need no new work.
-    publish::publish(&r.home, name, &scene(r, last), &videos)
+    if let Some(scene) = latest {
+        // Another choice of clips may need no new work.
+        publish::publish(&r.home, name, &scene, &videos)?;
+    }
+    if !failed.is_empty() {
+        bail!("some parts are missing; the same command tries them again:\n{}", failed.join("\n"));
+    }
+    Ok(())
+}
+
+/// The standing scene of one window, from the stretches of the drive in `moving`.
+fn reconstruct(r: &mut Runner, ws: &Space, label: &str, moving: &[[f64; 2]], preview: u64) -> Result<u64> {
+    let hull = [moving[0][0], moving[moving.len() - 1][1]];
+    let mut key = r.step(&format!("{label}/production"), (preview, bits(moving)), |h| {
+        write_json(&ws.at("inventory.json"), &Windows { moving: moving.to_vec(), windows: vec![hull], window: hull })?;
+        ds_perceive::keyframes(ws, 0.5)?;
+        let mut worker = Worker::start(h)?;
+        ds_perceive::masks(ws, &mut worker)?;
+        ds_perceive::depth(ws, &mut worker)
+    })?;
+    key = r.step(&format!("{label}/removal"), key, |h| {
+        ds_movers::track(ws, &mut Worker::start(h)?)?;
+        ds_movers::removal(ws)
+    })?;
+    key = r.step(&format!("{label}/teacher"), key, |_| {
+        ds_livemap::audit(ws)?;
+        ds_livemap::sky(ws)?;
+        ds_livemap::teacher(ws)
+    })?;
+    key = r.step(&format!("{label}/optimize"), key, |_| ds_stitch::fit(ws))?;
+    r.step(&format!("{label}/attach"), key, |_| ds_movers::bake(ws))
 }
 
 pub fn status(home: &Path) -> Result<()> {

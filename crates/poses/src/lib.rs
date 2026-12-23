@@ -20,7 +20,7 @@ pub fn cameras(rig: &Rig) -> Result<Vec<&Camera>> {
 }
 
 /// Write `poses/ego.npz` (whole-drive fit), `poses/ego_causal.npz` (past frames only), and the
-/// observations and landmarks the road and depth stages reuse.
+/// observations and landmarks the road and depth stages reuse. `poses/*_v1.npz` keep this stage's version.
 pub fn run(ws: &Space) -> Result<()> {
     let rig = Rig::load(&ws.at("calib/rig.json"))?;
     let cams = cameras(&rig)?;
@@ -30,5 +30,10 @@ pub fn run(ws: &Space) -> Result<()> {
     let (lk, cross) = rayon::join(|| tracks::run(ws, &cams, &s), || wide::run(ws, &cams, &inp, &s));
     let (lk, cross) = (lk?, cross?);
     let corr = causal::run(ws, &cams, &inp, &s, &lk)?;
-    offline::run(ws, &cams, &inp, &s, &lk, cross, corr)
+    offline::run(ws, &cams, &inp, &s, &lk, cross, corr)?;
+    // The road stage starts from these and replaces the others.
+    for n in ["ego", "ego_causal"] {
+        std::fs::copy(ws.at(format!("poses/{n}.npz")), ws.at(format!("poses/{n}_v1.npz")))?;
+    }
+    Ok(())
 }

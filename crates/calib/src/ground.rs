@@ -1,12 +1,12 @@
-//! The car's own axes: road height from a plane sweep behind the car, and the point of no
-//! sideways motion from the turns.
+//! The car's own axes: it moves straight ahead and pivots about the rear axle; the road's height
+//! comes from a plane sweep behind the car. Only the roll rests on the expected mounts.
 use crate::scene::Scene;
 use anyhow::{ensure, Result};
 use ds_core::{
     car,
     cv::{gaussian, sample, Border},
     drive::{frame_path, Space},
-    geom::{rot_z, M3, V3},
+    geom::{exp, rot_z, M3, V3},
     img::{read_gray, ImgF},
     util::{median, percentile, unwrap},
     CAMS,
@@ -44,8 +44,8 @@ fn look(s: &Scene, k: usize, m: &ImgF, x: V3) -> f32 {
     out[0]
 }
 
-/// Height of the road in the provisional car frame.
-fn road_height(ws: &Space, s: &Scene) -> Result<f64> {
+/// Height of the road along the car's `axes`.
+fn road_height(ws: &Space, s: &Scene, axes: &M3) -> Result<f64> {
     let near = |k: &usize| {
         s.shots[*k].seg == s.shots[k + 1].seg && (s.car(*k, 0.).p - s.car(k + 1, 0.).p).norm() < 3.5
     };
@@ -59,7 +59,7 @@ fn road_height(ws: &Space, s: &Scene) -> Result<f64> {
                 for i in 0..NX * NY {
                     let x = -8.5 + (i % NX) as f64 * (6.1 / (NX - 1) as f64);
                     let y = -1.2 + (i / NX) as f64 * (2.4 / (NY - 1) as f64);
-                    let p = ego.apply(V3::new(x, y, z as f64 / 100. - 0.36));
+                    let p = ego.apply(axes * V3::new(x, y, z as f64 / 100. - 0.36));
                     let (u, v) = (look(s, k, &a, p) as f64, look(s, k + 1, &b, p) as f64);
                     ab += u * v;
                     aa += u * u;
@@ -87,7 +87,6 @@ fn road_height(ws: &Space, s: &Scene) -> Result<f64> {
 
 /// Axes and origin of the car frame (ground under the rear axle) in the provisional one.
 pub fn gauge(ws: &Space, s: &Scene) -> Result<(M3, V3)> {
-    let height = road_height(ws, s)?;
     let yaw = unwrap(&(0..s.shots.len()).map(|k| s.yaw(k)).collect::<Vec<_>>());
     // Sideways motion between instants = turn * lever arm - forward motion * heading error.
     let rows: Vec<[f64; 3]> = (0..s.shots.len() - 1)
@@ -109,11 +108,23 @@ pub fn gauge(ws: &Space, s: &Scene) -> Result<(M3, V3)> {
         }
         fit = h.try_inverse().unwrap_or_default() * g;
     }
-    let axes = rot_z(fit.y);
+    // Up or down motion per metre ahead, seen from the car: how far the provisional frame is pitched.
+    let climb: Vec<f64> = (0..s.shots.len() - 1)
+        .filter(|&k| s.shots[k].seg == s.shots[k + 1].seg)
+        .filter_map(|k| {
+            let (a, b) = (s.car(k, 0.), s.car(k + 1, 0.));
+            let d = (a.apply_inv(b.p) - b.apply_inv(a.p)) / 2.;
+            (d.x > 1.).then(|| (d.z / d.x).atan())
+        })
+        .collect();
+    ensure!(!climb.is_empty(), "the car hardly moves in this drive");
+    let pitch = median(&climb);
+    let axes = rot_z(fit.y) * exp(V3::y() * -pitch);
+    let height = road_height(ws, s, &axes)?;
     let mounts: Vec<V3> = (0..6).map(|c| axes.tr_mul(&s.mount(c).p)).collect();
     // The rear lens cannot lie behind the bumper.
     let x = fit.x.min(mounts[BACK].x - car::REAR_X);
     let y = mounts[2..].iter().map(|p| p.y).sum::<f64>() / 4.;
-    println!("rear axle at {:.3} m ({:.3} allowed), heading {:.2} deg", fit.x, x, fit.y.to_degrees());
+    println!("rear axle at {:.3} m ({:.3} allowed), heading {:.2} deg, pitch {:.2} deg", fit.x, x, fit.y.to_degrees(), pitch.to_degrees());
     Ok((axes, axes * V3::new(x, y, height)))
 }
