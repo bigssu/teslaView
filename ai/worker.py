@@ -5,6 +5,7 @@ An op is a function (args: dict, *arrays) -> (JSON-serialisable result, list of 
 `ops_<name>.py:run` beside this file, so each model's imports load only when it is used.
 """
 
+import gc
 import importlib
 import json
 import sys
@@ -29,7 +30,7 @@ def read_exact(n):
 
 
 def main():
-    ops = {}
+    loaded = run = None
     while line := source.readline():
         req = json.loads(line)
         arrays = []
@@ -37,10 +38,16 @@ def main():
             d = np.dtype("<" + dtype if dtype[1:] != "1" else dtype)
             arrays.append(np.frombuffer(read_exact(int(np.prod(shape)) * d.itemsize), d).reshape(shape))
         try:
-            op = req["op"]
-            if op not in ops:
-                ops[op] = importlib.import_module("ops_" + op).run
-            result, out = ops[op](req["args"], *arrays)
+            if req["op"] != loaded:
+                # One op at a time: 12 GB of video memory does not hold two. Its network goes with its module.
+                sys.modules.pop(f"ops_{loaded}", None)
+                loaded = run = None
+                gc.collect()
+                if "torch" in sys.modules:
+                    sys.modules["torch"].cuda.empty_cache()
+                run = importlib.import_module("ops_" + req["op"]).run
+                loaded = req["op"]
+            result, out = run(req["args"], *arrays)
             out = [np.ascontiguousarray(a) for a in out]
         except Exception:
             sink.write((json.dumps({"error": traceback.format_exc()}) + "\n").encode())

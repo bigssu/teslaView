@@ -5,8 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ds-ai.workspace = true
 ds-core.workspace = true
 anyhow.workspace = true
+half = "2"
 nalgebra.workspace = true
 rayon.workspace = true
 serde.workspace = true

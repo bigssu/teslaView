@@ -151,6 +151,18 @@ pub fn run(home: &Path, a: RunArgs) -> Result<()> {
             STAGES.iter().position(|v| s.starts_with(v))
         };
         state.done.retain(|label, _| stage(label).is_some_and(|s| s < first));
+        // These two continue where they stopped; asked for again, they start from nothing.
+        let again = |s: &str| STAGES.iter().position(|v| *v == s).unwrap() >= first;
+        if again("masks") {
+            publish::remove(&dir.join("drive/masks"))?;
+        }
+        for e in fs::read_dir(&dir)?.filter(|_| again("production")) {
+            let window = e?.path();
+            if window.file_name().is_some_and(|n| n != "drive") {
+                publish::remove(&window.join("masks"))?;
+                publish::remove(&window.join("depth"))?;
+            }
+        }
     }
     let rig = home.join("rig");
     if a.recalibrate && rig.join("rig.json").exists() {
