@@ -214,6 +214,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "ds-atlas"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ds-core",
+ "nalgebra",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ds-calib"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ds-core",
+ "ds-solve",
+ "nalgebra",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ds-chase"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ds-core",
+ "nalgebra",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ds-core"
 version = "0.1.0"
 dependencies = [
@@ -242,11 +279,86 @@ dependencies = [
 ]
 
 [[package]]
+name = "ds-livemap"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ds-core",
+ "nalgebra",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ds-movers"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ds-core",
+ "nalgebra",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ds-perceive"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ds-core",
+ "nalgebra",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ds-poses"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ds-core",
+ "ds-solve",
+ "nalgebra",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ds-road"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ds-core",
+ "ds-poses",
+ "ds-solve",
+ "nalgebra",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ds-solve"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "rayon",
+]
+
+[[package]]
+name = "ds-stitch"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ds-core",
+ "nalgebra",
+ "rayon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

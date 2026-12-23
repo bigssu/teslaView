@@ -22,6 +22,30 @@ stage-private cache may be dropped when recomputing is cheap.
 Coordinates: world ENU metres; ego x forward, y left, z up, origin on the ground under the rear axle; camera x
 right, y down, z forward; pixel centres (0.5, 0.5) (COLMAP). See `ds_core::geom`.
 
+## Stages
+
+| Stage | Function (crate `ds-…`) | Original |
+|---|---|---|
+| calibration | `ds_calib::calibrate(ws)` | calib/, run/calibration.py |
+| poses | `ds_poses::run(ws)` | poses/{tracks,wide,causal,offline} |
+| road | `ds_road::road(ws)` | stages.py `road`, road/{pairs,fit,poses,field} |
+| keyframes | `ds_perceive::keyframes(ws, step)` | depth/keyframes.py, 1.75 m preview, 0.5 m windows |
+| masks | `ds_perceive::masks(ws, worker)` | masks/ |
+| photo | `ds_road::photo(ws)` | photo/{sample,fit,live_v2} |
+| ground | `ds_road::ground(ws)` | road/scene.py `live stitched`, GROUND_VERSION=2 |
+| atlas | `ds_atlas::atlas(ws)` | stitch/v2data `schedule`, groundtex/{atlas,verify} |
+| movers | `ds_movers::track(ws, worker)`, `ds_movers::bake(ws)` | stages.py `tracking`, `bake_movers` |
+| window: production | `ds_perceive::{keyframes, masks, depth(ws, worker)}` | full.py `production` |
+| window: removal | `ds_movers::track`, `ds_movers::removal(ws)` | movers/{landmarks,removal} |
+| window: teacher | `ds_livemap::audit(ws)`, `sky(ws)`, `teacher(ws)` | full.py `teacher`, livemap/, ibr/ |
+| window: optimize | `ds_stitch::fit(ws)`: result in `work/run/fit` | parity.py, stitch/ |
+| window: attach | `ds_movers::bake(ws)` | full.py `attach` |
+| merge | `ds_stitch::merge(base, windows, out)` | growing.py `merge` |
+| video | `ds_chase::render(ws, scene, a, b, previous, out, worker)` | clips.py `render`, genfill/clip.py |
+
+In a window workspace the original's `full/work/run/chunk-0000/<x>` is `work/run/<x>`, and `full/<x>` is `<x>`.
+`worker` is `&mut ds_ai::Worker`: Rust prepares inputs and post-processes, `ai/ops_*.py` only runs the network.
+
 ## Code
 
 * Stage entry points: `pub fn <stage>(ws: &Space, …) -> Result<()>`, called by `crates/cli`. Every path goes through

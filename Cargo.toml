@@ -12,6 +12,15 @@ ds-core = { path = "crates/core" }
 ds-ai = { path = "crates/ai" }
 ds-ingest = { path = "crates/ingest" }
 ds-solve = { path = "crates/solve" }
+ds-chase = { path = "crates/chase" }
+ds-stitch = { path = "crates/stitch" }
+ds-livemap = { path = "crates/livemap" }
+ds-movers = { path = "crates/movers" }
+ds-perceive = { path = "crates/perceive" }
+ds-atlas = { path = "crates/atlas" }
+ds-road = { path = "crates/road" }
+ds-calib = { path = "crates/calib" }
+ds-poses = { path = "crates/poses" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 nalgebra = "0.35"

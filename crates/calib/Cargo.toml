@@ -1,0 +1,14 @@
+[package]
+name = "ds-calib"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ds-core.workspace = true
+anyhow.workspace = true
+nalgebra.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ds-solve.workspace = true
