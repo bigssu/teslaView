@@ -1,0 +1,4 @@
+# The version everything was tested with. clippy gets new rules with every release, and warnings fail the build.
+[toolchain]
+channel = "1.97.0"
+components = ["clippy"]
