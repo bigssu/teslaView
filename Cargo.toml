@@ -11,6 +11,7 @@ license = "Apache-2.0"
 ds-core = { path = "crates/core" }
 ds-ai = { path = "crates/ai" }
 ds-ingest = { path = "crates/ingest" }
+ds-solve = { path = "crates/solve" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 nalgebra = "0.35"

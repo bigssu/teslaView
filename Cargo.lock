@@ -242,6 +242,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ds-solve"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rayon",
+]
+
+[[package]]
 name = "ds-synth"
 version = "0.1.0"
 dependencies = [
