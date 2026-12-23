@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 ds-core.workspace = true
+ds-ai.workspace = true
+ds-ingest.workspace = true
 anyhow.workspace = true
 nalgebra.workspace = true
 rayon.workspace = true

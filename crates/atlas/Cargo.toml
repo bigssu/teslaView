@@ -6,8 +6,9 @@ license.workspace = true
 
 [dependencies]
 ds-core.workspace = true
+ds-road.workspace = true
 anyhow.workspace = true
-nalgebra.workspace = true
 rayon.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+image-webp = "0.2.5"
+webp-rust = "0.5"
