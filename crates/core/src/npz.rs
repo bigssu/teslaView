@@ -49,18 +49,39 @@ impl Array {
         let field = |k: &str| h.split_once(&format!("'{k}':")).map(|x| x.1.trim_start()).with_context(|| format!("npy header lacks {k}"));
         let descr = field("descr")?.trim_start_matches('\'').split('\'').next().unwrap().to_string();
         ensure!(!descr.starts_with('>'), "big-endian npy is not supported");
-        ensure!(field("fortran_order")?.starts_with("False"), "Fortran-order npy is not supported");
+        let fortran = field("fortran_order")?.starts_with("True");
         let s = field("shape")?;
         let s = &s[1..s.find(')').context("bad npy shape")?];
         let shape = s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(|x| x.parse().map_err(Into::into)).collect::<Result<Vec<usize>>>()?;
         b.drain(..off + hl);
-        let a = Array { shape, dtype: descr.trim_start_matches(['<', '|', '=']).into(), bytes: b };
+        let mut a = Array { shape, dtype: descr.trim_start_matches(['<', '|', '=']).into(), bytes: b };
         ensure!(a.bytes.len() == a.len() * a.item(), "truncated npy data");
+        if fortran {
+            // NumPy saves transposed arrays with the first index running fastest.
+            let n = a.item();
+            a.bytes = (0..a.len())
+                .flat_map(|mut i| {
+                    let mut at = 0;
+                    for d in (0..a.shape.len()).rev() {
+                        at += i % a.shape[d] * a.shape[..d].iter().product::<usize>();
+                        i /= a.shape[d];
+                    }
+                    a.bytes[at * n..(at + 1) * n].iter().copied()
+                })
+                .collect();
+        }
         Ok(a)
     }
 
+    /// Array of ASCII strings, NumPy's fixed-width UTF-32 type.
+    pub fn text(v: &[&str]) -> Self {
+        let w = v.iter().map(|s| s.len()).max().unwrap_or(0).max(1);
+        let bytes = v.iter().flat_map(|s| s.bytes().map(u32::from).chain(std::iter::repeat(0)).take(w)).flat_map(u32::to_le_bytes).collect();
+        Array { shape: vec![v.len()], dtype: format!("U{w}"), bytes }
+    }
+
     fn item(&self) -> usize {
-        self.dtype[1..].parse().unwrap_or(1)
+        self.dtype[1..].parse().unwrap_or(1) * if self.dtype.starts_with('U') { 4 } else { 1 }
     }
     pub fn len(&self) -> usize {
         self.shape.iter().product()
@@ -176,5 +197,19 @@ impl Npz {
             z.write_all(&a.encode())?;
         }
         write_atomic(p, z.finish()?.get_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reads_transposed_arrays() {
+        let c = Array::new(&[2, 3], &[0i16, 1, 2, 3, 4, 5]);
+        assert_eq!(Array::parse(c.encode()).unwrap().i64().unwrap(), [0, 1, 2, 3, 4, 5]);
+        let f = Array::new(&[2, 3], &[0i16, 3, 1, 4, 2, 5]).encode();
+        let i = f.windows(5).position(|w| w == b"False").unwrap();
+        let f = [&f[..i], b"True ", &f[i + 5..]].concat();
+        assert_eq!(Array::parse(f).unwrap().i64().unwrap(), [0, 1, 2, 3, 4, 5]);
     }
 }

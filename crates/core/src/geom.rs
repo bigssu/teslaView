@@ -115,6 +115,18 @@ pub fn jac(w: V3) -> M3 {
     M3::identity() + 0.5 * sinc(a / 2.).powi(2) * k + b * (k * k)
 }
 
+/// Point nearest to rays given as (origin, unit direction), and the sum of the projectors
+/// perpendicular to them. Its smallest eigenvalue tells how well the depth is determined.
+pub fn triangulate(rays: impl IntoIterator<Item = (V3, V3)>) -> Option<(V3, M3)> {
+    let (mut h, mut b) = (M3::zeros(), V3::zeros());
+    for (o, u) in rays {
+        let a = M3::identity() - u * u.transpose();
+        h += a;
+        b += a * o;
+    }
+    Some(((h + M3::identity() * 1e-9).try_inverse()? * b, h))
+}
+
 pub fn rot_z(a: f64) -> M3 {
     let (s, c) = a.sin_cos();
     M3::new(c, -s, 0., s, c, 0., 0., 0., 1.)

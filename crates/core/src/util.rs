@@ -77,6 +77,20 @@ pub fn unwrap(a: &[f64]) -> Vec<f64> {
     out
 }
 
+/// Deterministic noise in 0..1.
+pub fn noise(i: usize) -> f64 {
+    let mut x = (i as u64).wrapping_add(127).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((x ^ (x >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// At most `max` entries, evenly spread from the first to the last.
+pub fn thin<T: Copy>(v: &[T], max: usize) -> Vec<T> {
+    let n = v.len().min(max);
+    (0..n).map(|i| v[((i * (v.len() - 1)) as f64 / (n - 1).max(1) as f64).round_ties_even() as usize]).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -174,7 +174,7 @@ impl Factor for Term<'_> {
 }
 
 /// Fisheye projection of a camera-frame point with fx fy cx cy k1..k4.
-pub(crate) fn fisheye<T: Real>(z: [T; 3], c: [T; 8]) -> (T, T) {
+pub fn fisheye<T: Real>(z: [T; 3], c: [T; 8]) -> (T, T) {
     let rho = (z[0] * z[0] + z[1] * z[1] + 1e-16).sqrt();
     let th = rho.atan2(z[2]);
     let h = th * th;

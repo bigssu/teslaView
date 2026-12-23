@@ -11,6 +11,7 @@ rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 half = "2"
+image-webp = "0.2.5"
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 png = "0.18"
 zip = { version = "9", default-features = false, features = ["deflate"] }

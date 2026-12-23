@@ -203,29 +203,48 @@ pub fn remap_nearest<T: Pix>(m: &Img<T>, mx: &[f32], my: &[f32], w: usize, const
     o
 }
 
+/// out[x] = sum over taps of k[i] src(i)[x]. Works through blocks that stay in registers.
+fn blend(out: &mut [f32], k: &[f32], src: &[&[f32]]) {
+    const N: usize = 64;
+    let mut at = 0;
+    let mut whole = out.chunks_exact_mut(N);
+    for o in whole.by_ref() {
+        let mut sum = [0f32; N];
+        for (v, s) in k.iter().zip(src) {
+            let s: &[f32; N] = s[at..at + N].try_into().unwrap();
+            (0..N).for_each(|x| sum[x] = v.mul_add(s[x], sum[x]));
+        }
+        o.copy_from_slice(&sum);
+        at += N;
+    }
+    let rest = whole.into_remainder();
+    rest.fill(0.);
+    for (v, s) in k.iter().zip(src) {
+        rest.iter_mut().zip(&s[at..]).for_each(|(o, s)| *o = v.mul_add(*s, *o));
+    }
+}
+
 fn conv_sep(m: &ImgF, kx: &[f32], ky: &[f32]) -> ImgF {
     let (w, h, c) = (m.w, m.h, m.c);
     let (rx, ry) = (kx.len() / 2, ky.len() / 2);
     let mut tmp = ImgF::new(w, h, c);
-    tmp.data.par_chunks_mut(w * c).enumerate().for_each(|(y, out)| {
+    tmp.data.par_chunks_mut(w * c).enumerate().for_each_init(Vec::new, |pad: &mut Vec<f32>, (y, out)| {
         let r = m.row(y);
-        for x in 0..w {
-            let inner = x >= rx && x + rx < w;
-            for k in 0..c {
-                out[x * c + k] = if inner {
-                    kx.iter().enumerate().map(|(i, v)| v * r[(x + i - rx) * c + k]).sum()
-                } else {
-                    kx.iter().enumerate().map(|(i, v)| v * r[reflect(x as isize + i as isize - rx as isize, w) * c + k]).sum()
-                };
-            }
-        }
+        let px = |i: usize| {
+            let i = reflect(i as isize - rx as isize, w);
+            &r[i * c..(i + 1) * c]
+        };
+        pad.clear();
+        (0..rx).for_each(|i| pad.extend_from_slice(px(i)));
+        pad.extend_from_slice(r);
+        (rx + w..2 * rx + w).for_each(|i| pad.extend_from_slice(px(i)));
+        let src: Vec<&[f32]> = (0..kx.len()).map(|i| &pad[i * c..]).collect();
+        blend(out, kx, &src);
     });
     let mut o = ImgF::new(w, h, c);
     o.data.par_chunks_mut(w * c).enumerate().for_each(|(y, out)| {
-        for (i, v) in ky.iter().enumerate() {
-            let r = tmp.row(reflect(y as isize + i as isize - ry as isize, h));
-            out.iter_mut().zip(r).for_each(|(a, b)| *a += v * b);
-        }
+        let src: Vec<&[f32]> = (0..ky.len()).map(|i| tmp.row(reflect(y as isize + i as isize - ry as isize, h))).collect();
+        blend(out, ky, &src);
     });
     o
 }
@@ -317,25 +336,15 @@ impl Element {
 fn morph<T: Pix + PartialOrd>(m: &Img<T>, e: &Element, max: bool) -> Img<T> {
     let (w, h) = (m.w as isize, m.h as isize);
     let pick = |a: T, b: T| if (b > a) == max { b } else { a };
-    let mut o = Img::new(m.w, m.h, 1);
+    // Every element contains its centre. Whole rows are compared at a time, which the compiler vectorises.
+    let mut o = m.clone();
     o.data.par_chunks_mut(m.w).enumerate().for_each(|(y, out)| {
-        let mut started = false;
-        for &(dy, a, b) in &e.0 {
-            let sy = y as isize + dy;
-            if sy < 0 || sy >= h {
-                continue;
+        for &(dy, a, b) in e.0.iter().filter(|r| (0..h).contains(&(y as isize + r.0))) {
+            let r = m.row((y as isize + dy) as usize);
+            for s in a.max(1 - w)..=b.min(w - 1) {
+                let (to, from) = ((-s).max(0) as usize, s.max(0) as usize);
+                out[to..].iter_mut().zip(&r[from..]).for_each(|(o, v)| *o = pick(*o, *v));
             }
-            let r = m.row(sy as usize);
-            for x in 0..w {
-                let (l, u) = ((x + a).max(0), (x + b).min(w - 1));
-                if l > u {
-                    continue;
-                }
-                let v = r[l as usize..=u as usize].iter().copied().reduce(pick).unwrap();
-                let q = &mut out[x as usize];
-                *q = if started { pick(*q, v) } else { v };
-            }
-            started = true;
         }
     });
     o
@@ -548,6 +557,47 @@ fn bil(m: &ImgF, x: f32, y: f32) -> f32 {
     (g(ix, iy) * (1. - a) + g(ix + 1, iy) * a) * (1. - b) + (g(ix, iy + 1) * (1. - a) + g(ix + 1, iy + 1) * a) * b
 }
 
+/// Bilinear n x n window with its first sample at (x, y). All samples share one pair of weights.
+fn window(m: &ImgF, x: f32, y: f32, n: usize, out: &mut [f32]) {
+    let (fx, fy) = (x.floor(), y.floor());
+    let (a, b) = (x - fx, y - fy);
+    if fx < 0. || fy < 0. || fx as usize + n >= m.w || fy as usize + n >= m.h {
+        out.iter_mut().enumerate().for_each(|(k, o)| *o = bil(m, x + (k % n) as f32, y + (k / n) as f32));
+        return;
+    }
+    let w = [(1. - a) * (1. - b), a * (1. - b), (1. - a) * b, a * b];
+    for (r, o) in out.chunks_exact_mut(n).enumerate() {
+        let i = (fy as usize + r) * m.w + fx as usize;
+        let (p, q) = (&m.data[i..i + n + 1], &m.data[i + m.w..i + m.w + n + 1]);
+        for (c, o) in o.iter_mut().enumerate() {
+            *o = p[c] * w[0] + p[c + 1] * w[1] + q[c] * w[2] + q[c + 1] * w[3];
+        }
+    }
+}
+
+/// Dot product in eight parallel sums, one AVX register.
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut s = [0f32; 8];
+    let (x, y) = (a.chunks_exact(8), b.chunks_exact(8));
+    let tail: f32 = x.remainder().iter().zip(y.remainder()).map(|(p, q)| p * q).sum();
+    for (p, q) in x.zip(y) {
+        for i in 0..8 {
+            s[i] += p[i] * q[i];
+        }
+    }
+    s.iter().sum::<f32>() + tail
+}
+
+/// Mean absolute difference of the win x win windows around `p` in `a` and `q` in `b`, the `err`
+/// output of cv2.calcOpticalFlowPyrLK.
+pub fn lk_error(a: &LkPyramid, b: &LkPyramid, p: [f32; 2], q: [f32; 2], win: usize) -> f32 {
+    let half = (win as f32 - 1.) / 2.;
+    let (mut u, mut v) = (vec![0.; win * win], vec![0.; win * win]);
+    window(&a.0[0].0, p[0] - half, p[1] - half, win, &mut u);
+    window(&b.0[0].0, q[0] - half, q[1] - half, win, &mut v);
+    u.iter().zip(&v).map(|(a, b)| (a - b).abs()).sum::<f32>() / u.len() as f32
+}
+
 /// cv2.calcOpticalFlowPyrLK. `guess` seeds the target positions. None = lost.
 pub fn lucas_kanade(a: &LkPyramid, b: &LkPyramid, pts: &[[f32; 2]], guess: Option<&[[f32; 2]]>, p: &LkParams) -> Vec<Option<[f32; 2]>> {
     let half = (p.win as f32 - 1.) / 2.;
@@ -555,10 +605,10 @@ pub fn lucas_kanade(a: &LkPyramid, b: &LkPyramid, pts: &[[f32; 2]], guess: Optio
     pts.par_iter()
         .enumerate()
         .map(|(i, &pt)| {
-            let top = a.0.len().min(b.0.len()) - 1;
+            let top = (a.0.len().min(b.0.len()) - 1).min(p.levels);
             let start = guess.map_or(pt, |g| g[i]);
             let mut q = start.map(|v| v / (1 << top) as f32);
-            let (mut iv, mut gx, mut gy) = (vec![0f32; n], vec![0f32; n], vec![0f32; n]);
+            let (mut iv, mut gx, mut gy, mut diff) = (vec![0f32; n], vec![0f32; n], vec![0f32; n], vec![0f32; n]);
             for l in (0..=top).rev() {
                 let s = (1 << l) as f32;
                 let (ia, ax, ay) = &a.0[l];
@@ -572,16 +622,10 @@ pub fn lucas_kanade(a: &LkPyramid, b: &LkPyramid, pts: &[[f32; 2]], guess: Optio
                     q = q.map(|v| v * 2.);
                     continue;
                 }
-                let (mut h11, mut h12, mut h22) = (0f32, 0f32, 0f32);
-                for k in 0..n {
-                    let (x, y) = (c[0] + (k % p.win) as f32, c[1] + (k / p.win) as f32);
-                    iv[k] = bil(ia, x, y);
-                    gx[k] = bil(ax, x, y);
-                    gy[k] = bil(ay, x, y);
-                    h11 += gx[k] * gx[k];
-                    h12 += gx[k] * gy[k];
-                    h22 += gy[k] * gy[k];
-                }
+                window(ia, c[0], c[1], p.win, &mut iv);
+                window(ax, c[0], c[1], p.win, &mut gx);
+                window(ay, c[0], c[1], p.win, &mut gy);
+                let (h11, h12, h22) = (dot(&gx, &gx), dot(&gx, &gy), dot(&gy, &gy));
                 let det = h11 * h22 - h12 * h12;
                 let min_eig = (h11 + h22 - ((h11 - h22).powi(2) + 4. * h12 * h12).sqrt()) / (2 * n) as f32;
                 // cv2's minEigThreshold of 1e-4, in its units of gradient^2 / 1024.
@@ -601,12 +645,9 @@ pub fn lucas_kanade(a: &LkPyramid, b: &LkPyramid, pts: &[[f32; 2]], guess: Optio
                         }
                         break;
                     }
-                    let (mut b1, mut b2) = (0f32, 0f32);
-                    for k in 0..n {
-                        let d = bil(ib, o[0] + (k % p.win) as f32, o[1] + (k / p.win) as f32) - iv[k];
-                        b1 += d * gx[k];
-                        b2 += d * gy[k];
-                    }
+                    window(ib, o[0], o[1], p.win, &mut diff);
+                    diff.iter_mut().zip(&iv).for_each(|(d, i)| *d -= i);
+                    let (b1, b2) = (dot(&diff, &gx), dot(&diff, &gy));
                     let d = [(h12 * b2 - h22 * b1) / det, (h12 * b1 - h11 * b2) / det];
                     q = [q[0] + d[0], q[1] + d[1]];
                     if d[0] * d[0] + d[1] * d[1] <= p.eps * p.eps {

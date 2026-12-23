@@ -1,0 +1,25 @@
+[package]
+name = "dashsplat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ds-core.workspace = true
+ds-ai.workspace = true
+ds-ingest.workspace = true
+ds-calib.workspace = true
+ds-poses.workspace = true
+ds-road.workspace = true
+ds-atlas.workspace = true
+ds-perceive.workspace = true
+ds-movers.workspace = true
+ds-livemap.workspace = true
+ds-stitch.workspace = true
+ds-chase.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tiny_http = "0.12"

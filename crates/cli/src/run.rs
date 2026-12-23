@@ -1,0 +1,301 @@
+//! Runs the stages of a drive in order and remembers which ones are done.
+use crate::{cache, publish, Quality, RunArgs};
+use anyhow::{bail, ensure, Context, Result};
+use ds_ai::Worker;
+use ds_chase::{schedule, Selection};
+use ds_core::{
+    drive::{Space, Windows},
+    util::{read_json, write_json, write_json_pretty},
+};
+use ds_ingest::{Inventory, Tools};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    path::{Path, PathBuf},
+    time::{Instant, UNIX_EPOCH},
+};
+
+/// All stages in the order in which they run. Those from `production` run once per window.
+pub const STAGES: [&str; 19] = [
+    "inventory", "ingest", "calibration", "poses", "road", "keyframes", "masks", "photo", "ground", "atlas", "movers",
+    "publish", "production", "removal", "teacher", "optimize", "attach", "merge", "clip",
+];
+
+#[derive(Serialize, Deserialize)]
+struct Done {
+    /// Hash of the stage's inputs.
+    key: u64,
+    seconds: f64,
+}
+
+/// `state.json` of a drive.
+#[derive(Default, Serialize, Deserialize)]
+struct State {
+    footage: PathBuf,
+    /// Finished stages: "poses", "w003/teacher", "w003/clip-1234".
+    done: BTreeMap<String, Done>,
+}
+
+struct Runner {
+    home: PathBuf,
+    dir: PathBuf,
+    state: State,
+}
+
+fn hash(v: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
+}
+
+/// Identifies a stage's results. A new version of the program does everything again.
+fn stage_key(label: &str, inputs: impl Hash) -> u64 {
+    hash((env!("CARGO_PKG_VERSION"), label, inputs))
+}
+
+fn bits(v: &[[f64; 2]]) -> Vec<u64> {
+    v.as_flattened().iter().map(|v| v.to_bits()).collect()
+}
+
+impl Runner {
+    fn is_done(&self, label: &str, key: u64) -> bool {
+        self.state.done.get(label).is_some_and(|d| d.key == key)
+    }
+
+    /// Run a stage unless it is done with the same inputs. Its key identifies its results to the
+    /// stages that use them.
+    fn step(&mut self, label: &str, inputs: impl Hash, f: impl FnOnce(&Path) -> Result<()>) -> Result<u64> {
+        let key = stage_key(label, inputs);
+        if !self.is_done(label, key) {
+            println!("== {label}");
+            self.state.done.remove(label);
+            let t = Instant::now();
+            f(&self.home).with_context(|| format!("stage {label}"))?;
+            let seconds = t.elapsed().as_secs_f64();
+            println!("== {label}: {seconds:.1} s");
+            self.state.done.insert(label.into(), Done { key, seconds });
+            write_json_pretty(&self.dir.join("state.json"), &self.state)?;
+        }
+        Ok(key)
+    }
+}
+
+/// Clips as they are on disk: a changed file starts the drive again.
+fn footage(dir: &Path) -> Result<Vec<(PathBuf, u64, u64)>> {
+    let mut out = vec![];
+    for e in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            out.extend(footage(&e.path())?);
+        } else if e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("mp4")) {
+            let m = e.metadata()?;
+            let time = m.modified()?.duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs());
+            out.push((e.path(), m.len(), time));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Time a window's fit may look at. A short crawl after a stop cannot calibrate depth alone, so
+/// it borrows the beginning of the next window.
+fn support(windows: &[[f64; 2]], i: usize) -> Vec<[f64; 2]> {
+    let [a, b] = windows[i];
+    let next = windows.get(i + 1).filter(|n| b - a < 10. && n[0] > b);
+    std::iter::once([a, b]).chain(next.map(|&[c, d]| [c, d.min(c + 18.)])).collect()
+}
+
+pub fn run(home: &Path, a: RunArgs) -> Result<()> {
+    let source = std::path::absolute(&a.footage)?;
+    let name = match &a.name {
+        Some(n) => n.clone(),
+        None => source.file_name().context("the footage folder has no name; use --name")?.to_string_lossy().into_owned(),
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    ensure!(!name.is_empty() && name.chars().all(plain), "use --name with letters, digits, - and _ only; {name:?} is not possible");
+    let clips = Selection::parse(&a.clip)?;
+    let files = footage(&source)?;
+    ensure!(!files.is_empty(), "no .mp4 files in {}", source.display());
+
+    let dir = home.join("drives").join(&name);
+    fs::create_dir_all(&dir)?;
+    let lock = fs::File::create(dir.join("lock"))?;
+    ensure!(lock.try_lock().is_ok(), "{name} is already being processed");
+    let file = dir.join("state.json");
+    let mut state: State = if file.exists() { read_json(&file)? } else { State::default() };
+    ensure!(
+        state.footage.as_os_str().is_empty() || state.footage == source,
+        "{name} already holds the drive in {}; choose another --name",
+        state.footage.display()
+    );
+    state.footage = source.clone();
+    let from = if a.recalibrate { a.from.filter(|f| f == "inventory" || f == "ingest").or(Some("calibration".into())) } else { a.from };
+    if let Some(first) = from.map(|f| STAGES.iter().position(|s| *s == f).unwrap()) {
+        let stage = |label: &str| {
+            let s = label.rsplit('/').next().unwrap();
+            STAGES.iter().position(|v| s.starts_with(v))
+        };
+        state.done.retain(|label, _| stage(label).is_some_and(|s| s < first));
+    }
+    let rig = home.join("rig");
+    if a.recalibrate && rig.join("rig.json").exists() {
+        fs::rename(rig.join("rig.json"), rig.join("rig-previous.json"))?;
+    }
+    let bounds = a.window.as_deref().map(|w| [w[0], w[1]]);
+    ensure!(bounds.is_none_or(|w| 0. <= w[0] && w[0] < w[1]), "--window needs two times, the first one smaller");
+    let tools = Tools { ffmpeg: a.ffmpeg, cuda: !a.no_cuda };
+    let start = Instant::now();
+    let mut r = Runner { home: home.into(), dir: dir.clone(), state };
+
+    let ws = Space::new(dir.join("drive"));
+    let mut key = r.step("inventory", (&files, bounds.map(|w| bits(&[w]))), |_| {
+        let inv = ds_ingest::inventory(&source, bounds, None)?;
+        write_json(&ws.at("inventory.json"), &inv)
+    })?;
+    let inv: Inventory = read_json(&ws.at("inventory.json"))?;
+    ensure!(!inv.windows.is_empty(), "the car does not move in this footage");
+    println!("{name}: {:.0} s, {} windows", inv.duration_s, inv.windows.len());
+    key = r.step("ingest", key, |_| ds_ingest::ingest(&ws.root, &inv, &tools))?;
+    key = r.step("calibration", key, |_| ds_calib::calibrate(&ws, &rig))?;
+    key = r.step("poses", key, |_| ds_poses::run(&ws))?;
+    key = r.step("road", key, |_| ds_road::road(&ws))?;
+    key = r.step("keyframes", key, |_| ds_perceive::keyframes(&ws, 1.75))?;
+    key = r.step("masks", key, |h| ds_perceive::masks(&ws, &mut Worker::start(h)?))?;
+    key = r.step("photo", key, |_| ds_road::photo(&ws))?;
+    key = r.step("ground", key, |_| ds_road::ground(&ws))?;
+    key = r.step("atlas", key, |_| ds_atlas::atlas(&ws))?;
+    key = r.step("movers", key, |h| {
+        ds_movers::track(&ws, &mut Worker::start(h)?)?;
+        ds_movers::bake(&ws)
+    })?;
+    r.step("publish", key, |h| {
+        let scene = dir.join("preview");
+        publish::remove(&scene)?;
+        publish::link(&ws.at("scene/road-live-v2"), &scene)?;
+        publish::link(&ws.at("work/run/atlas"), &scene.join("ground"))?;
+        publish::link(&ws.at("work/run/objects"), &scene.join("objects"))?;
+        publish::link(&ws.at("work/run/objects.json"), &scene.join("objects.json"))?;
+        cache::build(&scene)?;
+        publish::publish(h, &name, &scene, &[])?;
+        println!("the preview is ready: dashsplat serve");
+        Ok(())
+    })?;
+    if a.quality == Quality::Full {
+        full(&mut r, &ws, &name, &inv, clips, key, &tools)?;
+    }
+    println!("{name}: finished in {:.0} min. See it with: dashsplat serve", start.elapsed().as_secs_f64() / 60.);
+    Ok(())
+}
+
+/// A piece of the chase video.
+struct Clip {
+    label: String,
+    /// Window, times and the clip it continues.
+    inputs: (u64, u64, u64, Option<u64>),
+    from: f64,
+    to: f64,
+    dir: PathBuf,
+    before: Option<PathBuf>,
+}
+
+/// The standing scene and the video, window by window. Every finished part is published at once.
+fn full(r: &mut Runner, base: &Space, name: &str, inv: &Inventory, clips: Selection, preview: u64, tools: &Tools) -> Result<()> {
+    let rows = schedule(&inv.windows, clips);
+    let last = inv.windows.len() - 1;
+    let scene = |r: &Runner, i: usize| r.dir.join(format!("scene-{i:03}"));
+    let mut windows: Vec<(Space, [f64; 2])> = vec![];
+    let mut videos: Vec<PathBuf> = vec![];
+    let mut merged = preview;
+    let mut previous: Option<(f64, u64, PathBuf)> = None;
+    for (i, &window) in inv.windows.iter().enumerate() {
+        println!("window {} of {}: {:.1} to {:.1} s", i + 1, last + 1, window[0], window[1]);
+        let label = |s: &str| format!("w{i:03}/{s}");
+        let ws = Space { root: r.dir.join(format!("w{i:03}")), base: Some(base.root.clone()) };
+        let moving = support(&inv.windows, i);
+        let hull = [moving[0][0], moving[moving.len() - 1][1]];
+        let mut key = r.step(&label("production"), (preview, bits(&moving)), |h| {
+            write_json(&ws.at("inventory.json"), &Windows { moving: moving.clone(), windows: vec![hull], window: hull })?;
+            ds_perceive::keyframes(&ws, 0.5)?;
+            let mut worker = Worker::start(h)?;
+            ds_perceive::masks(&ws, &mut worker)?;
+            ds_perceive::depth(&ws, &mut worker)
+        })?;
+        key = r.step(&label("removal"), key, |h| {
+            ds_movers::track(&ws, &mut Worker::start(h)?)?;
+            ds_movers::removal(&ws)
+        })?;
+        key = r.step(&label("teacher"), key, |_| {
+            ds_livemap::audit(&ws)?;
+            ds_livemap::sky(&ws)?;
+            ds_livemap::teacher(&ws)
+        })?;
+        key = r.step(&label("optimize"), key, |_| ds_stitch::fit(&ws))?;
+        key = r.step(&label("attach"), key, |_| ds_movers::bake(&ws))?;
+        windows.push((ws.clone(), window));
+
+        let mut parts = vec![];
+        for row in rows.iter().filter(|c| c.window == i) {
+            let tag = format!("clip-{:.0}", row.start * 1e4);
+            // Neighbouring clips share a picture, so that the video does not jump.
+            let before = previous.take().filter(|p| (p.0 - row.start).abs() < 0.00011);
+            let c = Clip {
+                label: label(&tag),
+                inputs: (key, row.start.to_bits(), row.end.to_bits(), before.as_ref().map(|b| b.1)),
+                from: row.start,
+                to: row.end,
+                dir: ws.root.join(tag),
+                before: before.map(|b| b.2),
+            };
+            previous = Some((c.to, stage_key(&c.label, c.inputs), c.dir.clone()));
+            videos.push(c.dir.clone());
+            parts.push(c);
+        }
+        let shown = videos.len() - parts.len();
+        let out = scene(r, i);
+        let inputs = (merged, key);
+        merged = stage_key(&label("merge"), inputs);
+        // The scene of a finished window has been replaced by that of the next one.
+        if i < last && r.is_done(&label("merge"), merged) && parts.iter().all(|c| r.is_done(&c.label, stage_key(&c.label, c.inputs))) {
+            continue;
+        }
+        if !out.exists() {
+            r.state.done.remove(&label("merge"));
+        }
+        r.step(&label("merge"), inputs, |h| {
+            publish::remove(&out)?;
+            ds_stitch::merge(base, &windows, &out)?;
+            cache::build(&out)?;
+            publish::publish(h, name, &out, &videos[..shown])
+        })?;
+        if i > 0 {
+            publish::remove(&scene(r, i - 1))?;
+        }
+        for (k, c) in parts.iter().enumerate() {
+            r.step(&c.label, c.inputs, |h| {
+                publish::remove(&c.dir)?;
+                ds_chase::render(&ws, &out, c.from, c.to, c.before.as_deref(), &c.dir, &mut Worker::start(h)?, tools)?;
+                publish::publish(h, name, &out, &videos[..shown + k + 1])
+            })?;
+        }
+    }
+    // Another choice of clips may need no new work.
+    publish::publish(&r.home, name, &scene(r, last), &videos)
+}
+
+pub fn status(home: &Path) -> Result<()> {
+    let dir = home.join("drives");
+    if !dir.is_dir() {
+        bail!("no drives yet");
+    }
+    for e in fs::read_dir(dir)? {
+        let p = e?.path().join("state.json");
+        if p.exists() {
+            let s: State = read_json(&p)?;
+            println!("{}  ({})", p.parent().unwrap().file_name().unwrap().to_string_lossy(), s.footage.display());
+            s.done.iter().for_each(|(k, d)| println!("  {k:<24}{:>9.1} s", d.seconds));
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,13 @@
+[package]
+name = "ds-features"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ds-core.workspace = true
+nalgebra.workspace = true
+rayon.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true

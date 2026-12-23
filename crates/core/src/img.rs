@@ -99,6 +99,28 @@ pub fn read_rgb(p: &Path) -> Result<Rgb> {
     Ok(Img::from_vec(m.w, m.h, 3, data))
 }
 
+/// Colour picture at 1/k size (cv2.IMREAD_REDUCED_COLOR_k): means of k x k pixels, sizes rounded up.
+pub fn read_reduced(p: &Path, k: usize) -> Result<Rgb> {
+    let m = read_rgb(p)?;
+    let (w, h) = (m.w.div_ceil(k), m.h.div_ceil(k));
+    let mut o = Rgb::new(w, h, 3);
+    let mut sum = vec![0u32; w * 3];
+    for (y, out) in o.data.chunks_exact_mut(w * 3).enumerate() {
+        sum.fill(0);
+        for j in 0..k {
+            let row = m.row((y * k + j).min(m.h - 1));
+            for (x, s) in sum.chunks_exact_mut(3).enumerate() {
+                for i in 0..k {
+                    let q = 3 * (x * k + i).min(m.w - 1);
+                    (0..3).for_each(|c| s[c] += row[q + c] as u32);
+                }
+            }
+        }
+        out.iter_mut().zip(&sum).for_each(|(o, s)| *o = ((s + (k * k / 2) as u32) / (k * k) as u32) as u8);
+    }
+    Ok(o)
+}
+
 /// 8-bit luma. JPEGs decode their Y plane directly, as OpenCV does.
 pub fn read_gray(p: &Path) -> Result<Gray> {
     let b = fs::read(p).with_context(|| format!("read {}", p.display()))?;
@@ -120,6 +142,20 @@ pub fn read_ids(p: &Path) -> Result<Img<u16>> {
         Any::U16(m) => m,
         Any::U8(m) => m.map(|v| v as u16),
     })
+}
+
+/// WebP file as straight RGBA.
+pub fn read_webp(p: &Path) -> Result<Img<u8>> {
+    let ctx = || p.display().to_string();
+    let b = fs::read(p).with_context(|| format!("read {}", p.display()))?;
+    let mut d = image_webp::WebPDecoder::new(Cursor::new(b)).with_context(ctx)?;
+    let (w, h) = d.dimensions();
+    let mut data = vec![0; d.output_buffer_size().with_context(ctx)?];
+    d.read_image(&mut data).with_context(ctx)?;
+    if !d.has_alpha() {
+        data = data.chunks_exact(3).flat_map(|v| [v[0], v[1], v[2], 255]).collect();
+    }
+    Ok(Img::from_vec(w as usize, h as usize, 4, data))
 }
 
 pub fn encode_jpeg(m: &Img<u8>, quality: u8) -> Result<Vec<u8>> {
