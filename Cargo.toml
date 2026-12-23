@@ -23,7 +23,7 @@ ds-road = { path = "crates/road" }
 ds-calib = { path = "crates/calib" }
 ds-poses = { path = "crates/poses" }
 anyhow = "1"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 nalgebra = "0.35"
 rayon = "1"
 serde = { version = "1", features = ["derive"] }

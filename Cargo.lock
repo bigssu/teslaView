@@ -365,10 +365,8 @@ dependencies = [
  "ds-core",
  "ds-road",
  "image-webp",
- "nalgebra",
  "rayon",
  "serde",
- "serde_json",
  "webp-rust",
 ]
 

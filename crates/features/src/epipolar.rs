@@ -103,7 +103,7 @@ mod tests {
         let mut a = vec![];
         let mut b = vec![];
         for i in 0..120 {
-            let r = |k: usize| ((i * 7919 + k * 104_729) % 1000) as f64 / 1000.;
+            let r = |k: usize| ds_core::util::noise(10 * i + k);
             let x = Vector3::new(r(1) * 8. - 4., r(2) * 4. - 2., 5. + 20. * r(3));
             let y = nalgebra::Rotation3::from_euler_angles(0.01, 0.05, -0.02) * x + Vector3::new(0.8, 0.02, 0.1);
             a.push([500. * x.x / x.z + 320., 500. * x.y / x.z + 240.]);
