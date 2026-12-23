@@ -52,7 +52,7 @@ pub fn keyframes(ws: &Space, step: f64) -> Result<()> {
             let odo = tl.odo_at(f.t);
             if last.is_none_or(|l| odo - l >= step) {
                 last = Some(odo);
-                keys.push(Keyframe { n: f.n, t: f.t, t_key: f.t, odo: round(odo, 3), speed: round(tl.speed_at(f.t), 2), kind: "distance".into() });
+                keys.push(Keyframe { n: f.n, t: f.t, t_key: f.t, odo: round(odo, 3) });
             }
         }
     }
@@ -66,17 +66,13 @@ pub fn keyframes(ws: &Space, step: f64) -> Result<()> {
             .iter()
             .map(|k| {
                 let f = table.nearest(k.t);
-                Keyframe { n: f.n, t: f.t, ..k.clone() }
+                Keyframe { n: f.n, t: f.t, ..*k }
             })
             .collect();
         rows.dedup_by_key(|k| k.n);
         out.frames.insert(cam.into(), rows);
     }
-    write_json_pretty(&ws.at("depth/keyframes.json"), &out)?;
-    if ws.base.is_none() {
-        write_json_pretty(&ws.at("work/run/preview-keys.json"), &out)?;
-    }
-    Ok(())
+    write_json_pretty(&ws.at("depth/keyframes.json"), &out)
 }
 
 #[cfg(test)]
@@ -102,7 +98,6 @@ mod tests {
         }
         keyframes(&ws, 1.75)?;
         let k = Keyframes::load(&ws)?;
-        assert!(ws.at("work/run/preview-keys.json").exists());
         fs::remove_dir_all(&dir)?;
         let n = |cam: &str| k.frames[cam].iter().map(|f| f.n).collect::<Vec<_>>();
         // From 0.65 s, half a metre per frame, so every fourth frame.

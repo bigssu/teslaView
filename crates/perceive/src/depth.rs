@@ -1,5 +1,5 @@
 //! Metric depth of every keyframe (port of pipeline/depth/run_depth.py and the scale rule of models.py).
-use crate::{remove_stale, round, views::Views, GRID};
+use crate::{remove_stale, views::Views, GRID};
 use anyhow::{ensure, Context, Result};
 use ds_ai::{Request, Response, Worker};
 use ds_core::{drive::*, geom::*, img::*, npz::*, util::*, CAMS};
@@ -26,13 +26,10 @@ const BATCH: usize = 20;
 /// Entry of `depth/<cam>/index.json`, by frame number.
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
-    t: f64,
     /// This frame, then the earlier ones its depth was triangulated with.
     window: Vec<usize>,
-    window_span_m: f64,
     /// false where the car had not moved yet and a single image had to do.
     posed: bool,
-    scale_applied: f64,
 }
 
 struct Lens<'a> {
@@ -48,8 +45,8 @@ struct Batch {
 }
 
 /// Frame `at` and up to `size - 1` earlier frames, each at least SPACING behind the last. Only the past:
-/// the depth of a frame must not depend on what comes after it. Also returns the travel covered.
-fn window(odo: &[f64], at: usize, size: usize) -> (Vec<usize>, f64) {
+/// the depth of a frame must not depend on what comes after it.
+fn window(odo: &[f64], at: usize, size: usize) -> Vec<usize> {
     let mut out = vec![at];
     let mut last = odo[at];
     for i in (0..at).rev() {
@@ -61,7 +58,7 @@ fn window(odo: &[f64], at: usize, size: usize) -> (Vec<usize>, f64) {
             last = odo[i];
         }
     }
-    (out, odo[at] - last)
+    out
 }
 
 /// Median ratio of predicted to true distances between the camera centres. Pairs (nearly) at one place,
@@ -175,9 +172,8 @@ pub fn depth(ws: &Space, worker: &mut Worker) -> Result<()> {
                 continue;
             }
             let at = frames.0.binary_search_by_key(&k.n, |f| f.n).ok().with_context(|| format!("{cam} has no frame {}", k.n))?;
-            let (w, span) = window(&odo, at, size);
-            let window = w.iter().map(|&i| frames.0[i].n).collect();
-            todo.push((k.n, Entry { t: k.t, window, window_span_m: round(span, 3), posed: w.len() > 1, scale_applied: 1. }));
+            let w = window(&odo, at, size);
+            todo.push((k.n, Entry { posed: w.len() > 1, window: w.iter().map(|&i| frames.0[i].n).collect() }));
         }
         for group in todo.chunk_by(|a, b| a.1.window.len() == b.1.window.len()) {
             let size = (BATCH / (views.views.len() * group[0].1.window.len())).max(1);
@@ -215,9 +211,9 @@ mod tests {
     #[test]
     fn windows_reach_back_a_metre_at_a_time() {
         let odo: Vec<f64> = (0..20).map(|i| i as f64 * 0.4).collect();
-        assert_eq!(window(&odo, 19, 5).0, [19, 16, 13, 10, 7]);
-        assert_eq!(window(&odo, 4, 5).0, [4, 1]);
-        assert_eq!(window(&odo, 2, 5), (vec![2], 0.));
+        assert_eq!(window(&odo, 19, 5), [19, 16, 13, 10, 7]);
+        assert_eq!(window(&odo, 4, 5), [4, 1]);
+        assert_eq!(window(&odo, 2, 5), [2]);
     }
 
     #[test]

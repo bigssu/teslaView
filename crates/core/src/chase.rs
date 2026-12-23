@@ -132,12 +132,8 @@ impl Frame {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub pose: String,
-    pub fps: f64,
-    pub width: usize,
-    pub height: usize,
     /// Degrees.
     pub vfov: f64,
-    pub near: f64,
     pub frames: Vec<Frame>,
 }
 
@@ -167,7 +163,7 @@ pub fn track(scene: &Path, t0: f64, t1: f64, fps: f64, width: usize, height: usi
         .collect();
     ensure!(!frames.is_empty(), "empty chase interval {t0}..{t1} s");
     let vfov = fixed(drive.chase(t0, aspect).0, 4);
-    Ok(Track { pose: "chase".into(), fps, width, height, vfov, near: 0.3, frames })
+    Ok(Track { pose: "chase".into(), vfov, frames })
 }
 
 #[cfg(test)]

@@ -18,6 +18,8 @@ WEIGHTS = {
     "classify": ("google/siglip2-base-patch16-224", "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2"),
     "difix": ("nvidia/difix_ref", "d4830559772a5795c9d136302c5b197d6418d3fb"),
 }
+# Written when all weights are there: a folder of the cache exists from its first file on.
+COMPLETE = THIRD_PARTY / "weights.json"
 
 
 def folder(name):
@@ -78,3 +80,4 @@ if __name__ == "__main__":
         if any(f.endswith(".safetensors") for f in files):
             skip.append("*.bin")
         snapshot_download(repo, revision=revision, ignore_patterns=skip)
+    COMPLETE.write_text(json.dumps(WEIGHTS), encoding="utf-8")

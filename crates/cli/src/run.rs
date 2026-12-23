@@ -241,6 +241,9 @@ impl Clip {
 /// A part that fails is left out and reported at the end.
 fn full(r: &mut Runner, base: &Space, name: &str, inv: &Inventory, clips: Selection, preview: u64, tools: &Tools) -> Result<()> {
     let rows = schedule(&inv.windows, clips);
+    if rows.is_empty() && clips != Selection::None {
+        println!("the car does not move in the time asked for with --clip: no video is made");
+    }
     let mut failed = vec![];
     let mut windows: Vec<(Space, [f64; 2])> = vec![];
     let mut videos: Vec<PathBuf> = vec![];
@@ -298,11 +301,15 @@ fn full(r: &mut Runner, base: &Space, name: &str, inv: &Inventory, clips: Select
         for old in 0..i {
             publish::remove(&r.dir.join(format!("scene-{old:03}")))?;
         }
+        // Loaded once for all clips of the window; the next window needs the video memory for other networks.
+        let mut worker = None;
         for mut c in parts {
             c.settle();
             let made = r.step(&c.label, c.inputs, |h| {
                 publish::remove(&c.dir)?;
-                ds_chase::render(&ws, &out, c.from, c.to, c.before.as_deref(), &c.dir, &mut Worker::start(h)?, tools)?;
+                let mut w = worker.take().map_or_else(|| Worker::start(h), Ok)?;
+                ds_chase::render(&ws, &out, c.from, c.to, c.before.as_deref(), &c.dir, &mut w, tools)?;
+                worker = Some(w);
                 Ok(())
             });
             match made {

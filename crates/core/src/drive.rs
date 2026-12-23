@@ -192,9 +192,6 @@ pub struct Keyframe {
     /// Front-camera time that selected this entry.
     pub t_key: f64,
     pub odo: f64,
-    pub speed: f64,
-    /// "distance" or "time" (added while slow or stopped; static maps skip these).
-    pub kind: String,
 }
 
 /// `depth/keyframes.json`, by camera.

@@ -41,6 +41,20 @@ pub struct References<'a> {
     photo: Option<(usize, Photo)>,
 }
 
+/// The photograph to use at time `now` and since when, from the one held so far and all scores.
+fn choose(held: Option<(usize, f64)>, times: &[f64], scores: &[f64], now: f64) -> Option<(usize, f64)> {
+    let best = |from: usize, t: f64| (0..scores.len()).filter(|&i| times[i] >= t).fold(from, |b, i| if scores[i] > scores[b] { i } else { b });
+    match held {
+        Some((cur, since)) if scores[cur] > 0. => {
+            let next = best(cur, times[cur]);
+            let lost = scores[cur] < 0.12 && scores[next] >= 0.12;
+            let better = scores[next] > 1.25 * scores[cur] && now - since >= 2.;
+            Some(if lost || better { (next, now) } else { (cur, since) })
+        }
+        old => Some((best(0, f64::NEG_INFINITY), now)).filter(|b| scores.get(b.0).is_some_and(|s| *s > 0.)).or(old),
+    }
+}
+
 impl<'a> References<'a> {
     pub fn new(ws: &'a Space, rig: &'a Rig, traj: &Trajectory, [a, b]: [f64; 2]) -> Result<Self> {
         let keys = Keyframes::load(ws)?;
@@ -65,21 +79,8 @@ impl<'a> References<'a> {
     /// The photograph for this frame. One is held as long as it serves, because every change shows in the video:
     /// it gives way to a later one that is clearly better, at most every two seconds.
     pub fn pick(&mut self, v: &View, f: f64) -> Result<Option<&Photo>> {
-        let scores = self.scores(v, f);
-        let best = |from: f64| {
-            let mut b = 0;
-            (0..scores.len()).filter(|&i| self.shots[i].t >= from).for_each(|i| if scores[i] > scores[b] { b = i });
-            b
-        };
-        self.held = match self.held {
-            Some((cur, since)) if scores[cur] > 0. => {
-                let next = best(self.shots[cur].t);
-                let lost = scores[cur] < 0.12 && scores[next] >= 0.12;
-                let better = scores[next] > 1.25 * scores[cur] && v.t - since >= 2.;
-                Some(if lost || better { (next, v.t) } else { (cur, since) })
-            }
-            old => Some((best(f64::NEG_INFINITY), v.t)).filter(|b| scores.get(b.0).is_some_and(|s| *s > 0.)).or(old),
-        };
+        let times: Vec<f64> = self.shots.iter().map(|s| s.t).collect();
+        self.held = choose(self.held, &times, &self.scores(v, f), v.t);
         let Some((i, _)) = self.held else { return Ok(None) };
         if self.photo.as_ref().is_none_or(|p| p.0 != i) {
             self.photo = Some((i, self.load(&self.shots[i])?));
@@ -160,6 +161,20 @@ pub fn cubic(m: &Rgb, x: f32, y: f32) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_gives_way_only_to_a_later_one() {
+        let times = [0., 5., 10.];
+        assert_eq!(choose(None, &times, &[0.2, 0.5, 0.1], 5.), Some((1, 5.)));
+        // Backing up: the oldest photo fits best again, the last one is no better.
+        assert_eq!(choose(Some((1, 5.)), &times, &[0.9, 0.3, 0.3], 9.), Some((1, 5.)));
+        assert_eq!(choose(Some((1, 5.)), &times, &[0.9, 0.3, 0.5], 9.), Some((2, 9.)));
+        assert_eq!(choose(Some((1, 5.)), &times, &[0.9, 0.3, 0.5], 6.), Some((1, 5.)));
+        // Of no use any more: start over with whichever fits.
+        assert_eq!(choose(Some((1, 5.)), &times, &[0.9, 0., 0.5], 9.), Some((0, 9.)));
+        assert_eq!(choose(Some((1, 5.)), &times, &[0., 0., 0.], 9.), Some((1, 5.)));
+    }
+
     #[test]
     fn cubic_keeps_pixels_and_ramps() {
         let m = Rgb::from_vec(20, 9, 3, (0..20 * 9).flat_map(|i| [(i % 20 * 10) as u8, (i / 20 * 20) as u8, 200]).collect());

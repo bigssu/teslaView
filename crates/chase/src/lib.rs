@@ -99,7 +99,7 @@ pub struct Entry {
 
 /// Render the drive time a..b of the finished `scene`. `ws` holds the photographs, masks and keyframes of the
 /// window; `previous` is the `out` of the clip that ends at a. Writes to `out`:
-/// `bundle/generated/<name>.mp4`, `bundle/generated.json`, `last.npz` for the next clip, and at the end `clip.json`.
+/// `bundle/generated/<name>.mp4`, `last.npz` for the next clip, and at the end `clip.json`.
 #[allow(clippy::too_many_arguments)]
 pub fn render(ws: &Space, scene: &Path, a: f64, b: f64, previous: Option<&Path>, out: &Path, worker: &mut Worker, tools: &Tools) -> Result<Entry> {
     let mut track = chase::track(scene, a, b, FPS, SIZE.0, SIZE.1)?;
@@ -160,7 +160,6 @@ pub fn render(ws: &Space, scene: &Path, a: f64, b: f64, previous: Option<&Path>,
         vehicles: "overlay".into(),
         provenance: "below".into(),
     };
-    write_json(&bundle.join("generated.json"), &serde_json::json!({ "clips": [&entry] }))?;
     write_json(&out.join("clip.json"), &serde_json::json!({ "entry": &entry }))?;
     Ok(entry)
 }

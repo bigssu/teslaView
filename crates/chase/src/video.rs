@@ -13,7 +13,8 @@ pub struct Writer {
     ffmpeg: PathBuf,
     out: PathBuf,
     child: Child,
-    input: BufWriter<ChildStdin>,
+    /// None once the file is complete.
+    input: Option<BufWriter<ChildStdin>>,
     frames: usize,
 }
 
@@ -44,7 +45,7 @@ impl Writer {
         // A key frame every half second, for seeking.
         c.args(["-g", &(FPS as usize / 2).to_string(), "-movflags", "+faststart"]).arg(out);
         let mut child = c.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().with_context(|| format!("start {}", ffmpeg.display()))?;
-        let input = BufWriter::with_capacity(1 << 20, child.stdin.take().unwrap());
+        let input = Some(BufWriter::with_capacity(1 << 20, child.stdin.take().unwrap()));
         Ok(Self { ffmpeg: ffmpeg.into(), out: out.into(), child, input, frames: 0 })
     }
 
@@ -53,15 +54,16 @@ impl Writer {
         let (w, h) = SIZE;
         let cut = |m: &Img<u8>| m.crop((scene::W - w) / 2, (scene::H - h) / 2, w, h).data;
         let codes: Vec<u8> = cut(codes).into_iter().flat_map(|v| [v; 3]).collect();
-        self.input.write_all(&cut(rgb)).and_then(|_| self.input.write_all(&codes)).context("ffmpeg stopped while encoding; its message is above")?;
+        let input = self.input.as_mut().context("the video is closed")?;
+        input.write_all(&cut(rgb)).and_then(|_| input.write_all(&codes)).context("ffmpeg stopped while encoding; its message is above")?;
         self.frames += 1;
         Ok(())
     }
 
     /// Close the file and decode it once to see that all of it is there.
     pub fn finish(mut self) -> Result<()> {
-        self.input.flush().context("ffmpeg stopped while encoding; its message is above")?;
-        drop(self.input);
+        // Dropping the input ends it.
+        self.input.take().context("the video is closed")?.flush().context("ffmpeg stopped while encoding; its message is above")?;
         ensure!(self.child.wait()?.success(), "ffmpeg could not write {}", self.out.display());
         let r = Command::new(&self.ffmpeg).args(["-v", "error", "-xerror", "-i"]).arg(&self.out).args(["-map", "0:v", "-fps_mode", "passthrough", "-f", "framecrc", "-"]).stdin(Stdio::null()).output()?;
         let text = String::from_utf8_lossy(&r.stdout);
@@ -71,5 +73,30 @@ impl Writer {
             bail!("{}: {frames} of {} frames decode: {}", self.out.display(), self.frames, String::from_utf8_lossy(&r.stderr));
         }
         Ok(())
+    }
+}
+
+impl Drop for Writer {
+    /// A clip that failed must not leave ffmpeg behind: Windows deletes no file that is still open.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_abandoned_clip_ends_ffmpeg() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("ds-chase-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        // Skipped where ffmpeg is not installed.
+        if let Ok(mut w) = Writer::new(Path::new("ffmpeg"), &dir.join("a.mp4")) {
+            w.push(&Img::new(scene::W, scene::H, 3), &Img::new(scene::W, scene::H, 1))?;
+            drop(w);
+        }
+        Ok(std::fs::remove_dir_all(&dir)?)
     }
 }

@@ -35,7 +35,10 @@ function Get-Source($repo, $commit, $folder) {
 if ($root.Length -gt 70) { throw "move the installation to a shorter path: Windows limits paths to 260 characters" }
 if ($env:SystemRoot -and -not (Test-Path "$env:SystemRoot\System32\vcruntime140_1.dll")) { throw 'install the Visual C++ Redistributable first: https://aka.ms/vs/17/release/vc_redist.x64.exe' }
 Run nvidia-smi '--query-gpu=name,memory.total,driver_version' '--format=csv'
-if (-not (Test-Path $python)) { Run py '-3.12' '-m' venv "$root\.venv" }
+$driver = [version](& nvidia-smi '--query-gpu=driver_version' '--format=csv,noheader' | Select-Object -First 1)
+if ($driver.Major -lt 572) { throw "update the NVIDIA driver first: version $driver is installed, 572 or newer is needed" }
+# pip comes last: without it an interrupted installation starts again.
+if (-not (Test-Path "$root\.venv\Scripts\pip.exe")) { Run py '-3.12' '-m' venv "$root\.venv" }
 Run $python '-m' pip install '--disable-pip-version-check' '-r' "$PSScriptRoot\requirements.txt"
 Get-Source 'ByteDance-Seed/Depth-Anything-3' '3d835ec1a5802d64a8b8b15f817a1ab54809bfe4' 'Depth-Anything-3'
 Get-Source 'nv-tlabs/Difix3D' 'c76edc595586e16732c91ddee82f3a6d83a8a9cc' 'Difix3D'

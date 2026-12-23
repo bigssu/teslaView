@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn chase_interval_is_the_longest_moving_stretch_with_depth() {
-        let key = |t: f64| Exposure { key: Keyframe { n: 0, t, t_key: t, odo: 0., speed: 9., kind: "distance".into() }, hold: false, depth: true };
+        let key = |t: f64| Exposure { key: Keyframe { n: 0, t, t_key: t, odo: 0. }, hold: false, depth: true };
         let keys = [key(3.), key(10.4), key(11.)];
         assert_eq!(interval(&[[0., 4.], [10., 30.]], [2., 24.5], &keys).unwrap(), (12., 24.));
         assert!(interval(&[[0., 4.]], [2., 24.], &keys[1..]).is_err());

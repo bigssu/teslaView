@@ -19,6 +19,8 @@ winget install Gyan.FFmpeg
 winget install Microsoft.VCRedist.2015+.x64
 ```
 
+설치한 뒤 PowerShell 창을 **닫고 새로 여세요**. 열려 있던 창은 새 프로그램을 찾지 못합니다.
+
 ## 설치
 
 `dashsplat-windows-x64.zip`을 `C:\dashsplat`처럼 **짧은 경로**에 풉니다. 그 폴더에서 AI 환경을 설치합니다.
