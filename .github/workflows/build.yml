@@ -1,0 +1,38 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: write # attaches the package to a tag's release
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --release --workspace --locked
+      - run: cargo build --release --locked -p dashsplat
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile && bun run build
+        working-directory: viewer
+        shell: bash
+      - name: package
+        shell: pwsh
+        run: |
+          $d = "dashsplat"
+          New-Item $d/viewer -ItemType Directory | Out-Null
+          Copy-Item target/release/dashsplat.exe, README.md, LICENSE, NOTICE $d
+          Copy-Item ai $d/ai -Recurse
+          Copy-Item viewer/dist $d/viewer/dist -Recurse
+          Compress-Archive $d dashsplat-windows-x64.zip
+      - uses: actions/upload-artifact@v5
+        with:
+          name: dashsplat-windows-x64
+          path: dashsplat-windows-x64.zip
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: gh release create "$env:GITHUB_REF_NAME" dashsplat-windows-x64.zip --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

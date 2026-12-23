@@ -99,6 +99,18 @@ fn footage(dir: &Path) -> Result<Vec<(PathBuf, u64, u64)>> {
     Ok(out)
 }
 
+/// Make a scene ready for the viewer: time of day and compact tiles.
+fn finish(scene: &Path, inv: &Inventory) -> Result<()> {
+    let file = scene.join("drive.json");
+    let mut drive: serde_json::Value = read_json(&file)?;
+    // Clips are named 2026-12-01_07-15-40.
+    if let Some((day, time)) = inv.clips[0].name.split_once('_').filter(|n| n.0.len() == 10 && n.1.len() >= 8 && n.1.is_ascii()) {
+        drive["recorded"] = format!("{day}T{}", time[..8].replace('-', ":")).into();
+    }
+    write_json(&file, &drive)?;
+    cache::build(scene)
+}
+
 /// Time a window's fit may look at. A short crawl after a stop cannot calibrate depth alone, so
 /// it borrows the beginning of the next window.
 fn support(windows: &[[f64; 2]], i: usize) -> Vec<[f64; 2]> {
@@ -177,7 +189,7 @@ pub fn run(home: &Path, a: RunArgs) -> Result<()> {
         publish::link(&ws.at("work/run/atlas"), &scene.join("ground"))?;
         publish::link(&ws.at("work/run/objects"), &scene.join("objects"))?;
         publish::link(&ws.at("work/run/objects.json"), &scene.join("objects.json"))?;
-        cache::build(&scene)?;
+        finish(&scene, &inv)?;
         publish::publish(h, &name, &scene, &[])?;
         println!("the preview is ready: dashsplat serve");
         Ok(())
@@ -266,7 +278,7 @@ fn full(r: &mut Runner, base: &Space, name: &str, inv: &Inventory, clips: Select
         r.step(&label("merge"), inputs, |h| {
             publish::remove(&out)?;
             ds_stitch::merge(base, &windows, &out)?;
-            cache::build(&out)?;
+            finish(&out, inv)?;
             publish::publish(h, name, &out, &videos[..shown])
         })?;
         if i > 0 {

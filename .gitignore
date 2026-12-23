@@ -1,12 +1,12 @@
 /target
-/dist
-/work
-/scene
-/calib
-/data
-/third_party
-/envs
-/.venv
+# recordings and what is made from them: they show where the car has been
+/drives
+/scenes
+/rig
 *.mp4
-!docs/**/*.mp4
+# installed by ai/setup.ps1
+/.venv
+/third_party
+__pycache__
 node_modules
+/viewer/dist
