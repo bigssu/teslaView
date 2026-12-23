@@ -9,7 +9,6 @@ ds-core.workspace = true
 ds-ai.workspace = true
 ds-ingest.workspace = true
 anyhow.workspace = true
-nalgebra.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

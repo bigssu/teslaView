@@ -8,7 +8,8 @@ import sys
 from pathlib import Path
 
 import torch
-from huggingface_hub import HfApi, snapshot_download
+from huggingface_hub import HfApi, constants, snapshot_download
+from huggingface_hub.file_download import are_symlinks_supported, repo_folder_name
 
 THIRD_PARTY = Path(__file__).resolve().parents[1] / "third_party"
 WEIGHTS = {
@@ -79,5 +80,8 @@ if __name__ == "__main__":
         skip = ["*.h5", "*.msgpack", "*.onnx", "onnx/*", "*.ot"]
         if any(f.endswith(".safetensors") for f in files):
             skip.append("*.bin")
+        # The hub notes "supported" before it has tried, so without the right to make links a second download thread
+        # fails. Settle the answer for this folder before the threads start.
+        are_symlinks_supported(Path(constants.HF_HUB_CACHE) / repo_folder_name(repo_id=repo, repo_type="model"))
         snapshot_download(repo, revision=revision, ignore_patterns=skip)
     COMPLETE.write_text(json.dumps(WEIGHTS), encoding="utf-8")

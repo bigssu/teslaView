@@ -90,17 +90,11 @@ export class Generative {
   /** 0 = splats, 1 = video (eased in time), and the camera's alignment with the clip's pose (0..1) */
   fade = 0;
   align = 1;
-  /** last sync: seconds into the clip the presented frame shows and should show */
-  sync = { clip: -1, want: 0 };
   /** the "Predicted" overlay (provenance mask), eased */
   predicted = false;
   private maskAmt = 0;
   /** the fade under way is the clip's end handing over to the splats (the slow one) */
   private ending = false;
-  /** capture: the fade as a function of drive time (as it plays at 1x) instead of eased in wall time, and the
-   *  provenance overlay's amount set from outside */
-  timeFade = false;
-  maskOverride: number | null = null;
 
   constructor(private readonly base: string, json: GeneratedJson) {
     this.clips = (json.clips ?? []).filter((c) => c.file && c.t1 > c.t0 && (c.pose ?? "chase") === "chase").sort((a, b) => a.t0 - b.t0);
@@ -235,7 +229,6 @@ export class Generative {
       const target = Math.min(Math.max(0, T - c.t0), Math.max(0, (v.duration || c.t1 - c.t0) - 0.5 / fps));
       const shown = this.shownTime(P, playing);
       this.keep(P, target, shown, playing, rate, fps);
-      this.sync = { clip: shown, want: target };
       // where a clip ends and the splats take over: a one-second fade that ends on the clip's last frame (none
       // when another clip follows on)
       const end = Math.min(c.t1, v.duration ? c.t0 + v.duration : c.t1);
@@ -247,23 +240,8 @@ export class Generative {
       want = eligible && align > 0.02;
     } else if (!v.paused) v.pause();
     this.fade = Math.min(1, Math.max(0, this.fade + (want ? dt / FADE : -dt / (this.ending ? FADE_OUT : FADE))));
-    if (this.timeFade) {
-      // in from the first frame of a chain of clips, out over the last FADE_OUT s of it, as at 1x playback
-      const cc = c && (c === P.clip || other.clip === c) ? c : null;
-      if (cc && eligible && align > 0.02) {
-        const fps = cc.fps ?? 30;
-        let first = cc;
-        for (let prev = this.clips.find((q) => q !== first && Math.abs(q.t1 - first.t0) <= 1.5 / fps); prev; prev = this.clips.find((q) => q !== first && Math.abs(q.t1 - first.t0) <= 1.5 / fps)) first = prev;
-        let last = cc;
-        for (let nx = this.nextOf(last); nx; nx = this.nextOf(last)) last = nx;
-        const fin = THREE.MathUtils.clamp((T - first.t0) / FADE, 0, 1);
-        const fout = THREE.MathUtils.clamp((last.t1 - T) / FADE_OUT, 0, 1);
-        this.fade = Math.min(fin, fout);
-      } else this.fade = 0;
-    }
     this.align = align;
     this.maskAmt += ((this.predicted && this.hasMask ? 1 : 0) - this.maskAmt) * Math.min(1, dt / 0.15);
-    if (this.maskOverride !== null) this.maskAmt = this.hasMask ? this.maskOverride : 0;
     if (this.fade === 0 && !c && P.clip) {
       v.pause();
       P.clip = null;

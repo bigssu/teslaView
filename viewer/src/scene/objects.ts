@@ -105,8 +105,6 @@ export class ObjectManager {
   /** the road height at a point (the textured ground), for the clean vehicles' wheels */
   groundAt?: (x: number, y: number) => number | null;
   night = 0;
-  /** capture: the simulated step instead of the wall clock's */
-  fixedDt: number | null = null;
   private lastNow = 0;
 
   constructor(private readonly baseUrl: string, json: ObjectsJson, private readonly G: SplatGlobals) {
@@ -157,17 +155,6 @@ export class ObjectManager {
   }
 
   /** the smoothed state at T (clamped to the track) */
-  /** director looks: every mover around T with its smoothed pose, its box size and its track */
-  *tracks(T: number, before = 3, after = 1) {
-    for (const m of this.movers) {
-      const { t_first, t_last } = m.o;
-      if (T < t_first - after || T > t_last + before) continue;
-      const presence = THREE.MathUtils.smoothstep(T, t_first, t_first + EASE) * (1 - THREE.MathUtils.smoothstep(T, t_last - EASE, t_last));
-      const size = m.vehicle?.spec.dims ?? (m.o.size as [number, number, number] | undefined) ?? [4.5, 1.85, 1.5];
-      yield { id: String(m.o.id), pose: this.smoothAt(m, Math.min(Math.max(T, t_first), t_last)), at: (t: number) => this.smoothAt(m, t), t_first, t_last, presence, size, moving: m.sm.moving };
-    }
-  }
-
   private smoothAt(m: Mover, T: number) {
     const s = m.sm, t = s.t;
     let i = 0;
@@ -216,7 +203,7 @@ export class ObjectManager {
       if (!predicted && !m.scanPaint) this.scanColour(m, r);
       const ext = new ExtSplats({ extArrays: [r.extA, r.extB], numSplats: r.count });
       const tex = makeTimeTexture(r.times, r.count);
-      const U = makeTileUniforms(tex, r.base, r.quantum, false, predicted);
+      const U = makeTileUniforms(tex, r.base, r.quantum, predicted);
       U.obj.value.w = 1;
       const mesh = new SplatMesh({ extSplats: ext, worldModifier: makeTimeModifier(this.G, U), editable: false, raycastable: false });
       mesh.name = `mover-${m.o.id}${predicted ? "-pred" : ""}`;
@@ -258,7 +245,7 @@ export class ObjectManager {
     let n = 0;
     let ns = 0;
     const D = this.G.moverData;
-    const dt = this.fixedDt ?? Math.min(0.1, Math.max(0, (now - (this.lastNow || now)) / 1000));
+    const dt = Math.min(0.1, Math.max(0, (now - (this.lastNow || now)) / 1000));
     this.lastNow = now;
     for (const m of this.movers) {
       const { t_first, t_last } = m.o;

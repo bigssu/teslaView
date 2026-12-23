@@ -150,9 +150,6 @@ impl Timeline {
     pub fn odo_at(&self, t: f64) -> f64 {
         interp(t, &self.t, &self.odo)
     }
-    pub fn speed_at(&self, t: f64) -> f64 {
-        interp(t, &self.t, &self.speed)
-    }
 }
 
 /// Frame table of one camera, ordered by time and frame number.

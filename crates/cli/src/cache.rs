@@ -195,7 +195,7 @@ pub fn build(dir: &Path) -> Result<()> {
     let has = |f: &str| dir.join(f).exists();
     let mut index = json!({
         "v": 1, "tiles": tiles.into_iter().collect::<Map<_, _>>(), "objects": has("objects.json"),
-        "generated": has("generated.json"), "photo": has("ibr.json"), "ground": has("ground/ground.json"),
+        "generated": has("generated.json"), "ground": has("ground/ground.json"),
     });
     if let Some(g) = grade(dir, &map)? {
         index["grade"] = g;

@@ -3,8 +3,7 @@
 // ground, plus the surroundings: the frame on screen (splats or the generated clip) is captured at low resolution
 // a few times a second and projected back onto the directions it shows, so the windscreen and the glass roof
 // reflect sky and the flanks the roadside, and the reflections move as the car drives. Linear radiance (display
-// code values decoded), so a mirror-like surface shows the scene about as bright as it is on screen. A scene's
-// environment map (render/sky.ts) is reflected whole, without the procedural floor.
+// code values decoded), so a mirror-like surface shows the scene about as bright as it is on screen.
 
 import * as THREE from "three";
 import type { Sky } from "./sky";
@@ -28,11 +27,8 @@ export class CarEnvironment {
     magFilter: THREE.LinearFilter,
   });
   private capInit = false;
-  /** last build's CPU time (ms), number of captures so far */
-  ms = 0;
-  captures = 0;
 
-  constructor(private readonly renderer: THREE.WebGLRenderer, private readonly sky: Sky) {
+  constructor(private readonly renderer: THREE.WebGLRenderer, sky: Sky) {
     const u = sky.material.uniforms;
     this.mat = new THREE.ShaderMaterial({
       vertexShader: sky.material.vertexShader,
@@ -41,7 +37,7 @@ export class CarEnvironment {
       depthWrite: false,
       depthTest: false,
       uniforms: {
-        // the dome's uniforms (panorama, grade, haze colour, photographed sky) are shared; these are its own
+        // the dome's uniforms (panorama, grade, haze colour) are shared; these are its own
         ...u,
         dither: { value: 0 },
         night: { value: 0 },
@@ -54,7 +50,7 @@ export class CarEnvironment {
         capCarFwd: { value: new THREE.Vector2(1, 0) },
         capCamFwd: { value: new THREE.Vector2(1, 0) },
         capHalfFov: { value: 0.6 },
-        envLinear: { value: new URLSearchParams(location.search).get("envlin") === "0" ? 0 : 1 },
+        envLinear: { value: 1 },
       },
     });
     this.cap.texture.colorSpace = THREE.NoColorSpace;
@@ -77,13 +73,11 @@ export class CarEnvironment {
 
   /** re-render the environment (the cube, then its prefiltered mip chain into the same target) */
   build(road: THREE.Color, panoBlend: number, envFloor: number) {
-    const t0 = performance.now();
-    this.mat.uniforms.panoBlend.value = this.sky.environment ? 1 : panoBlend;
-    this.mat.uniforms.envFloor.value = this.sky.environment ? 0 : envFloor;
+    this.mat.uniforms.panoBlend.value = panoBlend;
+    this.mat.uniforms.envFloor.value = envFloor;
     this.groundMat.color.copy(road).convertSRGBToLinear();
     this.cubeCam.update(this.renderer, this.scene);
     this.target = this.pmrem.fromCubemap(this.cube.texture, this.target as THREE.WebGLCubeRenderTarget | null);
-    this.ms = performance.now() - t0;
     return this.target.texture;
   }
 
@@ -116,7 +110,6 @@ export class CarEnvironment {
     (u.capCamFwd.value as THREE.Vector2).set(f.x, f.y).normalize();
     u.capHalfFov.value = Math.atan(Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2) * cam.aspect) * 0.97;
     u.capAmt.value = 1;
-    this.captures++;
   }
 
   dispose() {

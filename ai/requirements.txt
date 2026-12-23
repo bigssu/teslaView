@@ -1,10 +1,12 @@
-# One environment for all networks: Python 3.12, Windows x64, NVIDIA driver for CUDA 12.8 or newer.
+# One environment for all networks: Python 3.12 or 3.13, Windows x64, NVIDIA driver for CUDA 12.8 or newer.
 # transformers 4.48 / huggingface-hub 0.25 are the newest that Difix's pinned diffusers 0.25.1 can import
 # (later hubs dropped `cached_download`), and new enough to read SigLIP 2's tokenizer file.
 --extra-index-url https://download.pytorch.org/whl/cu128
 torch==2.9.1+cu128
 torchvision==0.24.1+cu128
-numpy==1.26.4
+# 1.26 has no wheel for 3.13. Depth Anything 3 asks for numpy<2: check.py shows whether the networks run.
+numpy==1.26.4; python_version != "3.13"
+numpy==2.2.6; python_version == "3.13"
 scipy==1.17.1
 Pillow==13.0.0
 transformers==4.48.3

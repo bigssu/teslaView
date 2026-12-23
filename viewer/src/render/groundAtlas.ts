@@ -88,7 +88,6 @@ uniform sampler2D map;
 uniform sampler2D prov;
 uniform float provAmt;
 uniform float pass;
-uniform float opacity;
 uniform vec4 GR;
 uniform vec4 G2;
 uniform vec4 P;
@@ -123,8 +122,8 @@ void main() {
   float dH = length(vW.xy - HC.xy);
   float hz = smoothstep(F.x, F.y, dH);
   float hk = F.z * hz * (2.0 - hz);
-  rgb = mix(rgb, fogColor, hk * (1.0 - F.w));
-  float k = opacity * (1.0 - hk * F.w) * (1.0 - smoothstep(F.y - 4.0, F.y + 10.0, dH));
+  rgb = mix(rgb, fogColor, hk);
+  float k = (1.0 - smoothstep(F.y - 4.0, F.y + 10.0, dH));
   if (pass < 0.5) {
     // the opaque pass may not blend (it writes depth): fade it towards the haze instead when it thins out
     rgb = mix(fogColor, rgb, k);
@@ -156,16 +155,6 @@ export class GroundAtlas {
   private covCache = new Map<string, Float32Array>();
   /** tiles whose coverage the ground filter is waiting for */
   private covWant = new Set<Res>();
-  /** loaded / uploaded / pending, for the stats */
-  stats = { tiles: 0, full: 0, pending: 0 };
-  /** still to land for what is wanted now: decoded textures not yet uploaded, the coverage map not yet rewritten,
-   *  provenance masks loading (capture: a frame is final only at 0) */
-  unsettled = 0;
-  /** director looks: a tile's presence (0..1) by drive time, as its opacity (the opaque pass fades towards the
-   *  haze colour, so over a background of that colour it reads as a fade) */
-  presence?: (bounds: [number, number, number, number]) => number;
-  /** capture: the "Predicted" overlay's amount set from outside */
-  provOverride: number | null = null;
 
   constructor(private readonly base: string, readonly json: GroundJson, private readonly G: SplatGlobals, private readonly anisotropy: number) {
     this.group.name = "ground-atlas";
@@ -179,7 +168,6 @@ export class GroundAtlas {
       prov: { value: ZERO },
       provAmt: { value: 0 },
       pass: { value: 0 },
-      opacity: { value: 1 },
       GR: { value: G.grade.value },
       G2: { value: G.grade2.value },
       P: { value: G.params.value },
@@ -445,7 +433,7 @@ export class GroundAtlas {
       const mk = (m: THREE.ShaderMaterial, order: number) => {
         const mat = m.clone();
         // share the per-frame uniforms, own the textures
-        mat.uniforms = { ...m.uniforms, map: { value: tex }, prov: { value: r.prov ?? ZERO }, opacity: { value: 1 } };
+        mat.uniforms = { ...m.uniforms, map: { value: tex }, prov: { value: r.prov ?? ZERO } };
         const mesh = new THREE.Mesh(g, mat);
         mesh.position.set(r.t.bounds[0], r.t.bounds[1], 0);
         mesh.renderOrder = order;
@@ -553,10 +541,9 @@ export class GroundAtlas {
     }
     const size = ATLAS_COV_N * CELL;
     const inMap = (r: Res) => r.t.bounds[0] >= this.covOrigin.x - 1e-6 && r.t.bounds[1] >= this.covOrigin.y - 1e-6 && r.t.bounds[2] <= this.covOrigin.x + size + 1e-6 && r.t.bounds[3] <= this.covOrigin.y + size + 1e-6;
-    let pending = 0, tiles = 0, full = 0, provRequests = 0;
+    let provRequests = 0;
     this.provAmt += ((this.predicted ? 1 : 0) - this.provAmt) * 0.15;
     if (Math.abs(this.provAmt - (this.predicted ? 1 : 0)) < 0.01) this.provAmt = this.predicted ? 1 : 0;
-    if (this.provOverride !== null) this.provAmt = this.provOverride;
     this.uniforms.provAmt.value = this.provAmt;
     let uploaded = this.frame % UP_EVERY !== 0;
     // nearest first
@@ -583,16 +570,9 @@ export class GroundAtlas {
         // a full texture is only fetched near the camera; a far tile never goes back down unless it is dropped
         // (and is not waiting for anything)
         this.request(r, level);
-        pending++;
       }
       if (r.opaque) {
-        const op = this.presence ? this.presence(r.t.bounds) : 1;
-        for (const mm of [r.opaque, r.soft!]) {
-          (mm.material as THREE.ShaderMaterial).uniforms.opacity.value = op;
-          mm.visible = op > 0.002;
-        }
-        tiles++;
-        if (r.level === 0) full++;
+        r.opaque.visible = r.soft!.visible = true;
         r.last = this.frame;
         if (this.predicted && !r.prov && !r.provLoading && provRequests < 2) {
           this.requestProvenance(r);
@@ -613,10 +593,6 @@ export class GroundAtlas {
         n++;
       }
     }
-    this.stats = { tiles, full, pending };
-    let unsettled = this.covDirty ? 1 : 0;
-    for (const [r] of want) if (r.bitmap || (this.predicted && r.t.provenance && r.opaque && !r.prov)) unsettled++;
-    this.unsettled = unsettled;
     // the coverage map follows what is resident, at most four times a second (a 2 MB upload)
     if (this.covDirty && now - this.covWritten > 250) {
       this.covWritten = now;
