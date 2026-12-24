@@ -75,6 +75,47 @@ pub fn footage(source: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+/// A folder that holds dashcam files.
+#[derive(Clone, Debug, Serialize)]
+pub struct Found {
+    pub path: PathBuf,
+    /// First and last clip name.
+    pub first: String,
+    pub last: String,
+    pub clips: usize,
+    /// Cameras that lack a file in some clip.
+    pub missing: Vec<&'static str>,
+    pub bytes: u64,
+}
+
+/// Folders with dashcam files in and below `dir`, by name. What cannot be read is passed over: a whole drive may be
+/// searched, with folders of the system on it.
+pub fn find(dir: &Path) -> Vec<Found> {
+    let (mut found, mut todo) = (vec![], vec![dir.to_path_buf()]);
+    while let Some(path) = todo.pop() {
+        let mut clips: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        let mut bytes = 0;
+        for e in fs::read_dir(&path).into_iter().flatten().flatten() {
+            // Not `path().is_dir()`: links could lead in circles.
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                todo.push(e.path());
+            } else if e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("mp4")) {
+                if let Some((name, cam)) = camera(&e.path()) {
+                    let cam = CAMS.iter().find(|c| **c == cam).unwrap();
+                    clips.entry(name.into()).or_default().push(cam);
+                    bytes += e.metadata().map_or(0, |m| m.len());
+                }
+            }
+        }
+        if let (Some(first), Some(last)) = (clips.keys().next().cloned(), clips.keys().next_back().cloned()) {
+            let missing = CAMS.into_iter().filter(|c| clips.values().any(|v| !v.contains(c))).collect();
+            found.push(Found { path, first, last, clips: clips.len(), missing, bytes });
+        }
+    }
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    found
+}
+
 /// Speed along the car's heading: negative in reverse, whichever sign the car reports.
 /// Telemetry leaves out zeros, so a car without a speed stands still.
 fn speed(s: &Sei) -> f64 {
@@ -439,6 +480,23 @@ fn seq_offsets(front: &[&Raw], raw: &BTreeMap<&str, Vec<Raw>>) -> Result<BTreeMa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_drives_and_missing_cameras() {
+        let dir = std::env::temp_dir().join(format!("dashsplat-find-{}", std::process::id()));
+        let (whole, part) = (dir.join("SavedClips/a"), dir.join("SavedClips/b"));
+        [&whole, &part].iter().for_each(|d| fs::create_dir_all(d).unwrap());
+        for c in CAMS {
+            fs::write(whole.join(format!("2026-12-01_07-20-11-{c}.mp4")), "12").unwrap();
+            fs::write(whole.join(format!("2026-12-01_07-21-11-{c}.mp4")), "12").unwrap();
+        }
+        fs::write(whole.join("event.mp4"), "").unwrap();
+        fs::write(part.join("2026-12-02_08-00-00-front.mp4"), "").unwrap();
+        let found = find(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found.iter().map(|f| (&f.path, f.clips, f.missing.len(), f.bytes)).collect::<Vec<_>>(), [(&whole, 2, 0, 24), (&part, 1, 5, 0)]);
+        assert_eq!((&found[0].first[..], &found[0].last[..]), ("2026-12-01_07-20-11", "2026-12-01_07-21-11"));
+    }
 
     #[test]
     fn splits_at_stops_and_gaps() {

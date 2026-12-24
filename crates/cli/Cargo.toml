@@ -24,5 +24,11 @@ serde.workspace = true
 serde_json.workspace = true
 tiny_http = "0.12"
 
+# The window: the page is drawn by the WebView2 that is part of Windows.
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.18", default-features = false }
+tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+wry = { version = "0.58", default-features = false }
+
 [lints]
 workspace = true

@@ -1,5 +1,7 @@
 //! Tesla dashcam clips to a 3D scene on this computer.
 mod cache;
+#[cfg(windows)]
+mod gui;
 mod publish;
 mod run;
 mod serve;
@@ -14,8 +16,9 @@ struct Cli {
     /// Installation folder: ai, viewer, rig, drives, scenes [default: found from the program's own folder]
     #[arg(long, global = true, env = "DASHSPLAT_HOME")]
     home: Option<PathBuf>,
+    /// Without a command the window opens
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -32,6 +35,8 @@ enum Command {
     },
     /// List the drives and what is done
     Status,
+    /// Open the window: choose footage and options, follow the work, look at the results
+    Gui,
 }
 
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
@@ -85,8 +90,12 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let home = std::path::absolute(cli.home.map_or_else(home, Ok)?)?;
     match cli.command {
-        Command::Run(a) => run::run(&home, a),
-        Command::Serve { port, no_open } => serve::serve(&home, port, !no_open),
-        Command::Status => run::status(&home),
+        Some(Command::Run(a)) => run::run(&home, a),
+        Some(Command::Serve { port, no_open }) => serve::serve(&home, port, !no_open),
+        Some(Command::Status) => run::status(&home),
+        #[cfg(windows)]
+        None | Some(Command::Gui) => gui::open(home),
+        #[cfg(not(windows))]
+        None | Some(Command::Gui) => anyhow::bail!("the window needs Windows; see --help for the commands"),
     }
 }

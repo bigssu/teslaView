@@ -25,18 +25,18 @@ pub const STAGES: [&str; 19] = [
 ];
 
 #[derive(Serialize, Deserialize)]
-struct Done {
+pub struct Done {
     /// Hash of the stage's inputs.
     key: u64,
-    seconds: f64,
+    pub seconds: f64,
 }
 
 /// `state.json` of a drive.
 #[derive(Default, Serialize, Deserialize)]
-struct State {
-    footage: PathBuf,
+pub struct State {
+    pub footage: PathBuf,
     /// Finished stages: "poses", "w003/teacher", "w003/clip-1234".
-    done: BTreeMap<String, Done>,
+    pub done: BTreeMap<String, Done>,
 }
 
 struct Runner {
@@ -357,18 +357,31 @@ fn reconstruct(r: &mut Runner, ws: &Space, label: &str, moving: &[[f64; 2]], pre
     r.step(&format!("{label}/attach"), key, |_| ds_movers::bake(ws))
 }
 
-pub fn status(home: &Path) -> Result<()> {
+/// Name and state of every drive. One that cannot be read does not hide the others.
+pub fn drives(home: &Path) -> Result<Vec<(String, State)>> {
     let dir = home.join("drives");
-    if !dir.is_dir() {
-        bail!("no drives yet");
-    }
-    for e in fs::read_dir(dir)? {
-        let p = e?.path().join("state.json");
-        if p.exists() {
-            let s: State = read_json(&p)?;
-            println!("{}  ({})", p.parent().unwrap().file_name().unwrap().to_string_lossy(), s.footage.display());
-            s.done.iter().for_each(|(k, d)| println!("  {k:<24}{:>9.1} s", d.seconds));
+    let mut all = vec![];
+    if dir.is_dir() {
+        for e in fs::read_dir(dir)? {
+            let e = e?;
+            let p = e.path().join("state.json");
+            if p.exists() {
+                match read_json(&p) {
+                    Ok(state) => all.push((e.file_name().to_string_lossy().into_owned(), state)),
+                    Err(e) => eprintln!("{e:#}"),
+                }
+            }
         }
+    }
+    Ok(all)
+}
+
+pub fn status(home: &Path) -> Result<()> {
+    let all = drives(home)?;
+    ensure!(!all.is_empty(), "no drives yet");
+    for (name, s) in all {
+        println!("{name}  ({})", s.footage.display());
+        s.done.iter().for_each(|(k, d)| println!("  {k:<24}{:>9.1} s", d.seconds));
     }
     Ok(())
 }

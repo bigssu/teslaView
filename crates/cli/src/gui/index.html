@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>dashsplat</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #131417; --panel: #1c1e22; --raised: #282b31; --line: #34383f; --text: #f1f3f5; --dim: #a4abb5;
+  --blue: #4a86ff; --blue-text: #8db3ff; --green: #4fd18b; --amber: #f2b94b; --red: #ff7b72;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { display: grid; grid-template-columns: 190px 1fr; background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI", "Malgun Gothic", sans-serif; user-select: none; }
+[hidden] { display: none !important; }
+h1 { font-size: 20px; margin: 0 0 14px; }
+h2 { font-size: 14px; margin: 0 0 10px; }
+button, input, select { font: inherit; color: inherit; }
+button { background: var(--raised); border: 1px solid var(--line); border-radius: 7px; padding: 6px 14px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: #59606b; }
+button:disabled { opacity: .45; cursor: default; }
+button.main { background: #2f6bea; border-color: #2f6bea; font-weight: 600; }
+button.main:hover:not(:disabled) { background: #3d78f5; }
+button.stop { border-color: #8a4540; color: var(--red); }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+input[type=text], input[type=number], select { background: #101114; border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-width: 0; }
+input[type=number] { width: 92px; }
+input[type=radio], input[type=checkbox], input[type=range] { accent-color: var(--blue); }
+label { cursor: pointer; }
+.dim { color: var(--dim); }
+.small { font-size: 12.5px; }
+.bad { color: var(--red); }
+.warn { color: var(--amber); }
+#more { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.good { color: var(--green); }
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.grow { flex: 1; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+
+nav { background: var(--panel); border-right: 1px solid var(--line); padding: 18px 10px; display: flex; flex-direction: column; gap: 4px; }
+nav .brand { font-size: 17px; font-weight: 650; padding: 0 12px 14px; }
+nav button { text-align: left; background: none; border-color: transparent; padding: 9px 12px; }
+nav button[aria-selected=true] { background: var(--raised); font-weight: 600; }
+nav .foot { margin-top: auto; padding: 0 12px; }
+main { min-width: 0; height: 100vh; overflow: auto; padding: 20px 22px; }
+main > section { min-height: 100%; }
+#notice { position: fixed; right: 18px; bottom: 18px; max-width: 520px; background: #3a2422; border: 1px solid #8a4540; border-radius: 8px; padding: 11px 14px; z-index: 5; user-select: text; white-space: pre-wrap; }
+
+#new .cols { display: grid; grid-template-columns: minmax(290px, 1fr) minmax(420px, 1.5fr); gap: 16px; margin-top: 14px; align-items: start; }
+#drives { list-style: none; margin: 0; padding: 0; max-height: calc(100vh - 215px); overflow: auto; }
+#drives button { width: 100%; text-align: left; background: none; border-color: transparent; margin-bottom: 2px; }
+#drives button:hover { background: #22252a; }
+#drives button[aria-pressed=true] { background: var(--raised); border-color: var(--blue); }
+#drives .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#picture { position: relative; aspect-ratio: 1448 / 938; max-height: 38vh; margin: 0 auto; background: #0c0d0f; border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
+#picture img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+#picture .stamp { position: absolute; left: 8px; bottom: 8px; background: rgba(0,0,0,.66); border-radius: 5px; padding: 1px 8px; }
+#track { position: relative; height: 12px; background: #0c0d0f; border-radius: 6px; overflow: hidden; margin: 12px 8px 6px; }
+#track i { position: absolute; top: 0; bottom: 0; background: #4a515c; }
+#track b { position: absolute; top: 0; bottom: 0; background: rgba(74, 134, 255, .55); border: solid var(--blue); border-width: 0 2px; }
+.slide { display: grid; grid-template-columns: 40px 1fr 116px; gap: 10px; align-items: center; }
+.slide input[type=range] { width: 100%; margin: 0; }
+fieldset { border: 0; border-top: 1px solid var(--line); margin: 14px 0 0; padding: 12px 0 0; display: grid; grid-template-columns: 88px 1fr; gap: 10px 12px; align-items: center; }
+fieldset > .name { color: var(--dim); }
+details { grid-column: 1 / -1; }
+summary { cursor: pointer; color: var(--dim); }
+details .grid { display: grid; grid-template-columns: 1fr; gap: 9px; padding: 10px 0 2px 16px; }
+#go { margin-top: 14px; }
+
+#bar { height: 10px; background: #0c0d0f; border-radius: 5px; overflow: hidden; margin: 8px 0; }
+#bar i { display: block; height: 100%; width: 0; background: var(--blue); transition: width .3s; }
+#log { height: calc(100vh - 300px); min-height: 180px; overflow: auto; margin: 0; background: #0c0d0f; border-radius: 8px; padding: 10px 12px; font: 12.5px/1.5 Consolas, "Malgun Gothic", monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+
+#results { display: grid; grid-template-rows: auto auto 1fr; height: calc(100vh - 40px); }
+#made { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 10px; }
+#made .panel { flex: 0 0 290px; min-width: 0; padding: 10px 13px; }
+#made .panel.on { border-color: var(--blue); }
+#made .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#viewer { position: relative; background: #0c0d0f; border-radius: 10px; overflow: hidden; display: grid; place-items: center; min-height: 260px; }
+#viewer iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+
+#setup table { border-collapse: collapse; width: 100%; }
+#setup td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+#setup td:first-child { width: 180px; }
+#setup td:nth-child(2) { width: 90px; font-weight: 600; }
+code { background: #101114; border-radius: 4px; padding: 1px 6px; user-select: text; }
+</style>
+</head>
+<body>
+<nav role="tablist" aria-label="화면">
+  <div class="brand">dashsplat</div>
+  <button role="tab" data-tab="new">새 작업</button>
+  <button role="tab" data-tab="work">진행 상황 <span id="dot" class="good" hidden>●</span></button>
+  <button role="tab" data-tab="results">결과</button>
+  <button role="tab" data-tab="setup">설치·점검 <span id="need" class="warn" hidden>●</span></button>
+  <div class="foot small dim" id="room"></div>
+</nav>
+<main>
+  <section id="new">
+    <h1>새 작업</h1>
+    <div class="row">
+      <button id="pick" class="main">영상 폴더 열기…</button>
+      <span class="dim" id="dir">TeslaCam 폴더나 USB 드라이브를 고르면 안에 있는 주행을 모두 찾습니다.</span>
+    </div>
+    <div class="cols" id="cols" hidden>
+      <div class="panel">
+        <h2 id="count"></h2>
+        <ul id="drives"></ul>
+      </div>
+      <div class="panel" id="choice">
+        <p class="dim" id="hint">왼쪽에서 주행을 고르세요.</p>
+        <div id="options" hidden>
+          <div id="picture"><span class="dim" id="nopicture"></span><img id="img" alt="고른 시점의 카메라 화면" hidden><span class="stamp small" id="stamp"></span></div>
+          <div class="slide"><span></span><div id="track" title="회색: 차가 움직인 부분, 파란색: 고른 구간"></div><span></span></div>
+          <div class="slide"><label for="from">시작</label><input type="range" id="from" min="0" step="0.5"><span><input type="number" id="fromN" min="0" step="0.5" aria-label="시작(초)"> 초</span></div>
+          <div class="slide"><label for="to">끝</label><input type="range" id="to" min="0" step="0.5"><span><input type="number" id="toN" min="0" step="0.5" aria-label="끝(초)"> 초</span></div>
+          <div class="row small"><span class="dim grow" id="span"></span><label>카메라 <select id="camera"></select></label><button id="whole" class="small">전체 구간</button></div>
+          <fieldset>
+            <label class="name" for="name">이름</label>
+            <div><input type="text" id="name" maxlength="60" spellcheck="false"> <span class="small" id="nameNote"></span></div>
+            <span class="name">품질</span>
+            <div class="row">
+              <label><input type="radio" name="quality" value="preview" checked> 미리보기 <span class="dim small">도로와 차량만, 빠름</span></label>
+              <label><input type="radio" name="quality" value="full"> 전체 <span class="dim small">건물, 나무, AI 영상까지</span></label>
+            </div>
+            <span class="name full">AI 영상</span>
+            <div class="row full">
+              <label><input type="radio" name="clip" value="all" checked> 전체</label>
+              <label><input type="radio" name="clip" value="none"> 만들지 않음</label>
+              <label><input type="radio" name="clip" value="part"> 일부</label>
+              <span id="part" hidden><input type="number" id="clipA" min="0" step="0.5" aria-label="AI 영상 시작(초)"> ~ <input type="number" id="clipB" min="0" step="0.5" aria-label="AI 영상 끝(초)"> 초</span>
+            </div>
+            <details>
+              <summary>고급 옵션</summary>
+              <div class="grid">
+                <label>다시 할 단계부터 <select id="fromStage"><option value="">이어서 하기 (끝난 단계는 건너뜀)</option></select></label>
+                <label><input type="checkbox" id="recalibrate"> 카메라 다시 보정 <span class="dim small">앞유리나 카메라를 바꾼 뒤</span></label>
+                <label><input type="checkbox" id="no_cuda"> 영상을 그래픽카드 대신 CPU로 읽기</label>
+                <label>FFmpeg 위치 <input type="text" id="ffmpeg" placeholder="ffmpeg" size="34" spellcheck="false"></label>
+              </div>
+            </details>
+          </fieldset>
+          <div class="row" id="go"><button class="main" id="run" disabled>실행</button><span class="small" id="runNote"></span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="work" hidden>
+    <div class="row"><h1 class="grow" id="title" style="margin:0">실행 중인 작업이 없습니다</h1><button id="stop" class="stop" hidden>중지</button><button id="show" class="main" hidden>결과 보기</button></div>
+    <div class="panel" style="margin:14px 0">
+      <div class="row"><strong id="step">새 작업에서 실행하면 여기에 진행 상황이 나옵니다.</strong><span class="grow"></span><span class="dim" id="clock"></span></div>
+      <div id="bar" role="progressbar" aria-label="진행률" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+      <div class="dim small" id="more"></div>
+    </div>
+    <div class="row"><h2 class="grow" style="margin:0 0 8px">기록</h2><label class="small"><input type="checkbox" id="follow" checked> 끝을 따라가기</label></div>
+    <pre id="log" tabindex="0" aria-label="기록"></pre>
+  </section>
+
+  <section id="results" hidden>
+    <h1>결과</h1>
+    <div id="made"></div>
+    <div id="viewer"><span class="dim" id="noviewer">위에서 장면을 고르세요.</span><iframe id="frame" title="3D 뷰어" sandbox="allow-scripts allow-same-origin allow-downloads" hidden></iframe></div>
+  </section>
+
+  <section id="setup" hidden>
+    <h1>설치·점검</h1>
+    <div class="panel"><table><tbody id="checks"></tbody></table></div>
+    <div class="row" style="margin-top:14px">
+      <button id="install" class="main">AI 환경 설치</button>
+      <button id="check">AI 모델 점검</button>
+      <button id="again">상태 새로 고침</button>
+    </div>
+    <p class="dim small">설치는 모델과 프로그램을 내려받아 시간이 걸립니다. 중간에 멈춰도 다시 누르면 이어서 합니다. 점검은 GPU 메모리를 약 10GB 쓰므로 게임 등을 끄고 하세요.</p>
+  </section>
+</main>
+<div id="notice" role="alert" hidden></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const send = (what, data = {}) => window.ipc.postMessage(JSON.stringify({ do: what, ...data }));
+/** An element with text; names and paths never become HTML. */
+const el = (tag, cls = "", text = "") => { const e = document.createElement(tag); e.className = cls; e.textContent = text; return e; };
+const picked = (name) => document.querySelector(`input[name=${name}]:checked`).value;
+const gb = (n) => (n < 1e9 ? Math.round(n / 1e6) + "MB" : (n / 1e9).toFixed(n < 1e10 ? 1 : 0) + "GB");
+const clock = (s) => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, p = (v) => String(v).padStart(2, "0"); return h ? `${h}:${p(m)}:${p(s % 60)}` : `${m}:${p(s % 60)}`; };
+const CAMERAS = { front: "앞", back: "뒤", left_pillar: "왼쪽 필러", right_pillar: "오른쪽 필러", left_repeater: "왼쪽 리피터", right_repeater: "오른쪽 리피터" };
+const STAGES = {
+  inventory: "영상 확인", ingest: "영상과 주행 정보 읽기", calibration: "카메라 보정", poses: "주행 경로 계산", road: "도로 높이 계산",
+  keyframes: "장면 고르기", masks: "도로·하늘·차량 구분", photo: "밝기와 색 맞추기", ground: "도로 만들기", atlas: "도로 그림 만들기", movers: "주변 차량 찾기",
+  publish: "미리보기 내보내기", production: "구간 준비와 거리 추정", removal: "움직이는 차량 지우기", teacher: "하늘과 참고 화면 만들기", optimize: "건물과 나무 만들기",
+  attach: "차량 붙이기", merge: "장면 합치기", clip: "AI 영상 만들기",
+};
+/** Working files of a minute of driving; the upper end of the README's figure. */
+const BYTES_PER_MINUTE = 20e9;
+
+let folder = "", state = null, drive = null, info = null, busy = false, results = { drives: [], scenes: [] }, shown = "";
+
+// ---------------------------------------------------------------- tabs and messages
+function tab(name) {
+  document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === name));
+  document.querySelectorAll("main > section").forEach((s) => (s.hidden = s.id !== name));
+  if (name === "results") send("results");
+  else view(""); // the viewer draws all the time
+  if (name === "setup") send("state");
+}
+document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => tab(b.dataset.tab)));
+let noticeTimer = 0;
+function notice(text) {
+  $("notice").textContent = text;
+  $("notice").hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => ($("notice").hidden = true), 12000);
+}
+$("notice").onclick = () => ($("notice").hidden = true);
+
+const events = {
+  error(m) {
+    notice(m);
+    ready(); // the button was locked when it was pressed
+  },
+  state(s) {
+    state = s;
+    const first = !$("camera").options.length;
+    if (first) {
+      s.cameras.forEach((c) => $("camera").append(new Option(CAMERAS[c] ?? c, c)));
+      s.stages.forEach((c) => $("fromStage").append(new Option(STAGES[c] ?? c, c)));
+    }
+    $("room").textContent = s.free === null ? "" : `남은 공간 ${gb(s.free)}`;
+    checks();
+    ready();
+    if (first) {
+      send("results");
+      if (localStorage.getItem("dir")) events.picked(localStorage.getItem("dir"));
+      if (!(s.python && s.weights && s.ffmpeg)) tab("setup");
+    }
+  },
+  picked(dir) {
+    $("dir").textContent = `${dir} 에서 주행을 찾는 중…`;
+    $("pick").disabled = true;
+    send("find", { dir });
+  },
+  found({ dir, drives }) {
+    $("pick").disabled = false;
+    $("dir").textContent = folder = dir;
+    localStorage.setItem("dir", dir);
+    $("cols").hidden = false;
+    $("count").textContent = drives.length ? `주행 ${drives.length}개` : "테슬라 대시캠 영상이 없습니다";
+    $("drives").replaceChildren(...drives.map(driveItem));
+    drive = info = null;
+    $("options").hidden = true;
+    $("hint").hidden = false;
+    $("hint").className = "dim";
+    $("hint").textContent = drives.length ? "왼쪽에서 주행을 고르세요." : "2026-12-01_07-20-11-front.mp4 같은 이름의 파일이 든 폴더를 고르세요.";
+  },
+  inspected(i) {
+    if (!drive || i.footage !== drive.path) return;
+    if (i.error) {
+      $("hint").className = "bad";
+      $("hint").textContent = `이 주행은 쓸 수 없습니다: ${i.error}`;
+      return;
+    }
+    info = i;
+    $("hint").hidden = true;
+    $("options").hidden = false;
+    const end = Math.floor(i.seconds * 2) / 2;
+    for (const id of ["from", "to", "fromN", "toN", "clipA", "clipB"]) $(id).max = end;
+    range(0, end);
+    look(i.moving[0]?.[0] ?? 0);
+  },
+  results(r) {
+    results = r;
+    made();
+    nameNote();
+    ready();
+  },
+  start(kind) {
+    busy = true;
+    begin(kind);
+    ready();
+    checks();
+  },
+  line: ({ text, over }) => line(text, over),
+  end(e) {
+    busy = false;
+    finish(e);
+    send("state");
+    send("results");
+  },
+};
+/** Called by the program. */
+function on(kind, data) { events[kind]?.(data); }
+
+// ---------------------------------------------------------------- choosing a drive
+$("pick").onclick = () => send("pick");
+const day = (n) => n.replace(/^(\d{4}-\d\d-\d\d)_(\d\d)-(\d\d)-(\d\d)$/, "$1 $2:$3");
+function driveItem(d) {
+  const li = el("li"), b = el("button");
+  b.type = "button";
+  b.setAttribute("aria-pressed", "false");
+  const top = el("div", "row");
+  top.append(el("strong", "grow", day(d.first)), el("span", "dim small", `약 ${d.clips}분 · ${gb(d.bytes)}`));
+  b.append(top, el("div", "path small dim", d.path.slice(folder.length).replace(/^[\\/]+/, "") || d.path));
+  b.title = d.path;
+  if (d.missing.length) b.append(el("div", "small bad", `카메라 파일 없음: ${d.missing.map((c) => CAMERAS[c]).join(", ")}`));
+  b.onclick = () => {
+    document.querySelectorAll("#drives button").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    drive = d;
+    info = null;
+    $("options").hidden = true;
+    $("hint").hidden = false;
+    if (d.missing.length) {
+      $("hint").className = "bad";
+      $("hint").textContent = "카메라 6대의 파일이 모두 있어야 합니다. 빠진 파일을 채우거나, 파일이 빠진 시각의 영상을 폴더에서 빼 주세요.";
+      return;
+    }
+    $("hint").className = "dim";
+    $("hint").textContent = "영상 정보를 읽는 중…";
+    const known = results.drives.find((x) => same(x.footage, d.path));
+    $("name").value = known?.name ?? (d.path.split(/[\\/]/).pop().replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "drive");
+    nameNote();
+    send("inspect", { footage: d.path });
+  };
+  li.append(b);
+  return li;
+}
+const same = (a, b) => a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase();
+
+// ---------------------------------------------------------------- the part of the drive and its picture
+let a = 0, b = 0;
+function range(from, to) {
+  const end = +$("to").max;
+  a = Math.min(Math.max(0, from || 0), Math.max(0, end - 1));
+  b = Math.max(Math.min(end, to || 0), Math.min(end, a + 1));
+  $("from").value = $("fromN").value = a;
+  $("to").value = $("toN").value = b;
+  $("clipA").value = a; // the video follows the part chosen, until it is changed after that
+  $("clipB").value = b;
+  const at = (t) => `${(100 * t) / info.seconds}%`;
+  const box = (tag, [p, q]) => { const e = el(tag); e.style.left = at(p); e.style.width = at(q - p); return e; };
+  $("track").replaceChildren(...info.moving.map((m) => box("i", m)), box("b", [a, b]));
+  const drives = info.moving.reduce((s, [p, q]) => s + Math.max(0, Math.min(q, b) - Math.max(p, a)), 0);
+  $("span").textContent = `${clock(a)} ~ ${clock(b)}, 그중 달린 시간 ${clock(drives)}`;
+  $("span").dataset.seconds = drives;
+  ready();
+}
+$("from").oninput = () => { range(Math.min(+$("from").value, b - 1), b); look(a); };
+$("to").oninput = () => { range(a, Math.max(+$("to").value, a + 1)); look(b); };
+$("fromN").onchange = () => { range(+$("fromN").value, b); look(a); };
+$("toN").onchange = () => { range(a, +$("toN").value); look(b); };
+$("whole").onclick = () => { range(0, +$("to").max); look(a); };
+$("camera").onchange = () => look(seen);
+
+// One picture at a time; while it is made only the newest wish is kept.
+let seen = 0, loading = false, wish = null, pictures = 0;
+function look(t) {
+  seen = t;
+  if (loading) { wish = t; return; }
+  const near = (c) => Math.max(c.from - t, t - c.to, 0);
+  const i = info.clips.reduce((best, c, k) => (near(c) < near(info.clips[best]) ? k : best), 0);
+  const c = info.clips[i], at = Math.min(Math.max(t - c.from, 0), Math.max(0, c.to - c.from - 0.1));
+  loading = true;
+  $("img").src = `/picture?clip=${i}&camera=${$("camera").value}&at=${at}&for=${encodeURIComponent(info.footage)}&n=${++pictures}`; // never the same address twice: that may load nothing
+  $("stamp").textContent = `${CAMERAS[$("camera").value]} ${clock(t)}`;
+}
+function loaded(ok) {
+  $("img").hidden = !ok;
+  $("nopicture").textContent = ok ? "" : "이 시점의 화면을 만들지 못했습니다";
+  loading = false;
+  if (wish !== null && info) { const t = wish; wish = null; look(t); }
+  wish = null;
+}
+$("img").onload = () => loaded(true);
+$("img").onerror = () => loaded(false);
+
+// ---------------------------------------------------------------- options
+document.querySelectorAll("input[name=quality], input[name=clip]").forEach((e) => (e.onchange = ready));
+$("name").oninput = () => { nameNote(); ready(); };
+function nameProblem() {
+  const n = $("name").value;
+  if (!/^[A-Za-z0-9_-]+$/.test(n)) return "영문, 숫자, -, _ 만 쓸 수 있습니다";
+  const d = results.drives.find((x) => x.name.toLowerCase() === n.toLowerCase());
+  return d && drive && !same(d.footage, drive.path) ? "다른 주행이 쓰는 이름입니다" : "";
+}
+function nameNote() {
+  const p = nameProblem(), d = results.drives.find((x) => x.name.toLowerCase() === $("name").value.toLowerCase());
+  $("nameNote").className = p ? "small bad" : "small dim";
+  $("nameNote").textContent = p || (d ? "하던 작업입니다. 끝난 단계는 건너뜁니다." : "");
+}
+/** What keeps the button from working, and a warning when space may run out. */
+function ready() {
+  const full = picked("quality") === "full";
+  document.querySelectorAll(".full").forEach((e) => (e.hidden = !full));
+  $("part").hidden = picked("clip") !== "part";
+  if (!info || !state) return;
+  const missing = !state.ffmpeg && !$("ffmpeg").value ? "FFmpeg" : !state.python || !state.weights ? "AI 환경" : "";
+  const seconds = +$("span").dataset.seconds, need = (seconds / 60) * BYTES_PER_MINUTE;
+  const p = busy ? "다른 작업이 진행 중입니다" : missing ? `${missing} 설치가 필요합니다. 설치·점검에서 확인하세요` : nameProblem() || (seconds ? "" : "고른 구간에서 차가 움직이지 않습니다");
+  $("run").disabled = !!p;
+  const short = state.free !== null && need > state.free;
+  $("runNote").className = p || short ? "small warn" : "small dim";
+  $("runNote").textContent = p || `작업 공간 최대 약 ${gb(need)}` + (short ? `, 남은 공간 ${gb(state.free)}보다 큽니다` : "");
+}
+$("ffmpeg").oninput = ready;
+$("run").onclick = () => {
+  const whole = a === 0 && b === +$("to").max, full = picked("quality") === "full", clip = picked("clip");
+  if (full && clip === "part" && !(+$("clipA").value < +$("clipB").value)) return notice("AI 영상 구간은 시작이 끝보다 앞서야 합니다.");
+  $("run").disabled = true;
+  send("run", {
+    footage: drive.path, name: $("name").value, quality: picked("quality"), window: whole ? null : [a, b],
+    clip: !full ? null : clip === "part" ? [+$("clipA").value, +$("clipB").value] : clip,
+    from: $("fromStage").value, recalibrate: $("recalibrate").checked, no_cuda: $("no_cuda").checked, ffmpeg: $("ffmpeg").value.trim(),
+  });
+  running = $("name").value;
+  runsFull = full;
+};
+
+// ---------------------------------------------------------------- the work
+let job = "", running = "", runsFull = false, began = 0, ticking = 0, window_ = [0, 0], over_ = false, problem = [];
+const JOBS = { run: "장면 만들기", setup: "AI 환경 설치", check: "AI 모델 점검" };
+function progress(part) {
+  $("bar").firstElementChild.style.width = `${part * 100}%`;
+  $("bar").setAttribute("aria-valuenow", Math.round(part * 100));
+}
+function begin(kind) {
+  job = kind;
+  $("title").textContent = kind === "run" ? `${JOBS.run}: ${running}` : JOBS[kind];
+  $("step").textContent = kind === "run" ? "준비 중…" : "진행 중…";
+  $("step").className = "";
+  $("more").textContent = "";
+  $("log").textContent = "";
+  $("stop").hidden = false;
+  $("stop").disabled = false;
+  $("show").hidden = true;
+  $("dot").hidden = false;
+  window_ = [0, 0];
+  over_ = false;
+  problem = [];
+  progress(0);
+  began = Date.now();
+  clearInterval(ticking);
+  const tick = () => ($("clock").textContent = `지난 시간 ${clock((Date.now() - began) / 1000)}`);
+  tick();
+  ticking = setInterval(tick, 1000);
+  // Once this run's choices are used up they should not start a stage again by accident.
+  $("fromStage").value = "";
+  $("recalibrate").checked = false;
+  tab("work");
+}
+function line(text, over) {
+  text = text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+  const log = $("log");
+  if (over_ && log.lastChild) log.lastChild.remove();
+  over_ = over;
+  if (text || !over) log.append(document.createTextNode(text + "\n"));
+  else over_ = false;
+  while (log.childNodes.length > 3000) log.firstChild.remove();
+  if ($("follow").checked) log.scrollTop = log.scrollHeight;
+  if (job !== "run") return;
+  let m;
+  // The message at the end: "Error: stage road", then what caused it, one per line.
+  if ((m = text.match(/^Error: (?:stage (?:\w+\/)?(\w+))?(.*)/))) problem = [STAGES[m[1]] ?? "", m[2]];
+  else if (problem.length && (m = text.match(/^\s+(?:\d+: )?(\S.*)$/))) problem.push(m[1]);
+  if ((m = text.match(/^window (\d+) of (\d+)/))) window_ = [+m[1], +m[2]];
+  else if ((m = text.match(/^== (\S+): [\d.]+ s$/))) {
+    if (m[1] === "publish" || m[1].endsWith("/merge")) $("show").hidden = false;
+  } else if ((m = text.match(/^== (\S+)$/))) stage(m[1]);
+}
+function stage(label) {
+  const key = label.split("/").pop().split("-")[0], all = state.stages, i = all.indexOf(key), first = all.indexOf("production");
+  if (i < 0) return;
+  $("step").textContent = STAGES[key] ?? key;
+  if (window_[0] && label.includes("/")) {
+    const each = all.length - first;
+    $("more").textContent = `전체 품질: 구간 ${window_[1]}개 중 ${window_[0]}번째, ${i - first + 1}/${each}단계`;
+    progress((window_[0] - 1 + (i - first) / each) / window_[1]);
+  } else {
+    $("more").textContent = `미리보기: ${i + 1}/${first}단계` + (runsFull ? " (끝나면 전체 품질로 이어집니다)" : "");
+    progress(i / first);
+  }
+}
+function finish({ kind, ok, stopped }) {
+  clearInterval(ticking);
+  $("stop").hidden = true;
+  $("dot").hidden = true;
+  $("step").className = ok ? "good" : stopped ? "warn" : "bad";
+  $("step").textContent = ok ? "끝났습니다" : stopped ? "중지했습니다" : "오류로 끝났습니다";
+  if (ok) progress(1);
+  $("more").textContent = ok ? "" : stopped ? (kind === "check" ? "" : "다시 실행하면 끝난 부분 다음부터 이어서 합니다.") : problem.filter(Boolean).join("\n") || "아래 기록의 마지막 부분을 확인하세요.";
+  if (kind === "run" && ok) $("show").hidden = false;
+}
+$("stop").onclick = () => { $("stop").disabled = true; send("stop"); };
+$("show").onclick = () => { shown = running; tab("results"); };
+
+// ---------------------------------------------------------------- results
+const viewable = (name) => results.scenes.some((s) => s.name === name);
+function made() {
+  const names = [...new Set([...results.scenes.map((s) => s.name), ...results.drives.map((d) => d.name)])].sort();
+  $("made").replaceChildren(...names.map((n) => {
+    const d = results.drives.find((x) => x.name === n), s = results.scenes.find((x) => x.name === n), box = el("div", "panel" + (n === shown ? " on" : ""));
+    box.append(el("strong", "", n), el("div", "small dim path", d ? d.footage : ""));
+    box.lastChild.title = d?.footage ?? "";
+    box.append(el("div", "small " + (s ? "good" : "dim"), s ? `볼 수 있음 · ${(s.splats / 1e6).toFixed(1)}M 점` : "아직 볼 수 없음"));
+    if (d) box.append(el("div", "small dim", `끝난 단계 ${d.done.length}개 · 걸린 시간 ${clock(d.seconds)}`));
+    const row = el("div", "row");
+    row.style.marginTop = "8px";
+    const button = (text, f) => { const b = el("button", "small", text); b.onclick = f; row.append(b); };
+    if (s) {
+      button("보기", () => { shown = n; made(); });
+      button("브라우저에서", () => send("browse", { scene: n }));
+    }
+    box.append(row);
+    return box;
+  }));
+  if (!names.length) $("made").append(el("span", "dim", "아직 만든 장면이 없습니다."));
+  if (!$("results").hidden) view(viewable(shown) ? shown : "");
+}
+function view(name) {
+  if (!state) return;
+  const f = $("frame"), url = name ? `http://127.0.0.1:${state.port}/?scene=${name}` : "";
+  if (name && !state.viewer) $("noviewer").textContent = "뷰어 파일(viewer/dist)이 없습니다. 배포 파일로 설치하거나 viewer 폴더에서 빌드하세요.";
+  const use = url && state.viewer ? url : "";
+  if (f.dataset.url === use) return;
+  f.dataset.url = use;
+  f.hidden = !use;
+  f.src = use || "about:blank";
+}
+
+// ---------------------------------------------------------------- setup
+function checks() {
+  if (!state) return;
+  const s = state, rows = [
+    ["FFmpeg", s.ffmpeg, s.ffmpeg ? "영상을 읽습니다." : "영상을 읽습니다. PowerShell에서 설치하고 이 창을 다시 여세요:", "winget install Gyan.FFmpeg"],
+    ["AI 프로그램", s.python, s.python ? "도로와 차량을 구분하고 거리를 잽니다." : "아래 'AI 환경 설치'로 설치합니다. 먼저 필요한 것:", "winget install Python.Python.3.12"],
+    ["AI 모델", s.weights, s.weights ? "모두 내려받았습니다." : "'AI 환경 설치'가 내려받습니다."],
+    ["그래픽카드", !!s.gpu, s.gpu ? s.gpu.replace(/^(.*), (\d+), (\d+)$/, "$1, 메모리 $2 / $3 MB 사용 중") : "NVIDIA 그래픽카드(메모리 12GB)와 드라이버가 필요합니다."],
+    ["3D 뷰어", s.viewer, "결과 화면에 씁니다."],
+    ["카메라 보정값", s.rig, s.rig ? "저장된 값이 있습니다. 다음 주행부터는 확인만 합니다." : "첫 주행에서 만듭니다. 낮에 2분 넘게 달리고 좌우 회전이 섞인 영상이 좋습니다.", "", "첫 실행 때"],
+  ];
+  $("checks").replaceChildren(...rows.map(([name, ok, note, code, later]) => {
+    const tr = el("tr"), about = el("td", "dim", note + " ");
+    if (code && !ok) about.append(el("code", "", code));
+    tr.append(el("td", "", name), el("td", ok ? "good" : later ? "dim" : "warn", ok ? "준비됨" : later || "필요"), about);
+    return tr;
+  }));
+  $("need").hidden = s.ffmpeg && s.python && s.weights && !!s.gpu;
+  $("install").disabled = busy;
+  $("install").textContent = s.python && s.weights ? "AI 환경 다시 확인·복구" : "AI 환경 설치";
+  $("check").disabled = busy || !s.python || !s.weights;
+}
+$("install").onclick = () => send("setup");
+$("check").onclick = () => send("check");
+$("again").onclick = () => send("state");
+
+// ---------------------------------------------------------------- start
+tab("new");
+send("state"); // the rest follows once it is here
+</script>
+</body>
+</html>

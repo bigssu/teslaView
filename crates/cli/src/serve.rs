@@ -7,11 +7,10 @@ use std::{
     fs::File,
     io::{Cursor, Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
-    sync::Arc,
 };
 use tiny_http::{Header, Request, Response, ResponseBox, Server};
 
-fn scenes(home: &Path) -> Value {
+pub fn scenes(home: &Path) -> Value {
     let names = std::fs::read_dir(home.join("scenes")).into_iter().flatten().filter_map(|e| e.ok()?.file_name().into_string().ok());
     let one = |name: String| {
         let map: Value = read_json(&publish::current(home, &name)?.join("map.json")).ok()?;
@@ -24,7 +23,7 @@ fn scenes(home: &Path) -> Value {
     json!({ "scenes": v })
 }
 
-fn decode(url: &str) -> Option<String> {
+pub fn decode(url: &str) -> Option<String> {
     let mut out = vec![];
     let mut b = url.split(['?', '#']).next()?.bytes();
     while let Some(c) = b.next() {
@@ -117,17 +116,13 @@ fn answer(home: &Path, r: &Request) -> Result<ResponseBox> {
     Ok(Response::new(200.into(), headers, file, Some(meta.len() as usize), None).with_chunked_threshold(usize::MAX).boxed())
 }
 
-pub fn serve(home: &Path, port: u16, open: bool) -> Result<()> {
-    let server = Arc::new(Server::http(("127.0.0.1", port)).map_err(|e| anyhow!("port {port}: {e}"))?);
-    let url = format!("http://127.0.0.1:{port}/");
-    println!("{url}  (Ctrl+C ends it)");
-    if open {
-        let _ = match std::env::consts::OS {
-            "windows" => std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn(),
-            "macos" => std::process::Command::new("open").arg(&url).spawn(),
-            _ => std::process::Command::new("xdg-open").arg(&url).spawn(),
-        };
-    }
+/// A server on this computer only; port 0 takes a free one.
+pub fn bind(port: u16) -> Result<Server> {
+    Server::http(("127.0.0.1", port)).map_err(|e| anyhow!("port {port}: {e}"))
+}
+
+/// Answer requests until the program ends.
+pub fn work(home: &Path, server: &Server) {
     std::thread::scope(|s| {
         for _ in 0..8 {
             s.spawn(|| {
@@ -142,6 +137,25 @@ pub fn serve(home: &Path, port: u16, open: bool) -> Result<()> {
             });
         }
     });
+}
+
+/// Show an address in the default browser.
+pub fn browse(url: &str) {
+    let _ = match std::env::consts::OS {
+        "windows" => std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn(),
+        "macos" => std::process::Command::new("open").arg(url).spawn(),
+        _ => std::process::Command::new("xdg-open").arg(url).spawn(),
+    };
+}
+
+pub fn serve(home: &Path, port: u16, open: bool) -> Result<()> {
+    let server = bind(port)?;
+    let url = format!("http://127.0.0.1:{port}/");
+    println!("{url}  (Ctrl+C ends it)");
+    if open {
+        browse(&url);
+    }
+    work(home, &server);
     Ok(())
 }
 

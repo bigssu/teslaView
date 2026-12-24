@@ -33,6 +33,15 @@ powershell -ExecutionPolicy Bypass -File ai\setup.ps1
 
 ## 사용
 
+`dashsplat.exe`를 더블클릭하면 창이 열립니다. 설치 상태 확인, 영상 폴더 고르기, 구간과 옵션 선택, 실행과 중지, 진행 상황,
+3D 결과 보기까지 모두 여기서 할 수 있습니다. AI 환경도 창의 '설치·점검'에서 설치됩니다.
+
+- **새 작업**: TeslaCam 폴더나 USB를 열면 안의 주행을 모두 찾습니다. 주행을 고르고, 카메라 화면을 보며 구간을 정한 뒤 실행합니다.
+- **중지**해도 끝난 단계는 남습니다. 같은 이름으로 다시 실행하면 이어서 합니다. 작업 중에는 PC가 절전으로 들어가지 않습니다.
+- `RecentClips`처럼 여러 주행이 섞인 폴더는 주행별로 나눠 담아야 합니다. `SavedClips` 안의 폴더는 그대로 쓰면 됩니다.
+
+명령으로도 똑같이 할 수 있습니다.
+
 ```powershell
 .\dashsplat run D:\TeslaCam\SavedClips\2026-12-01_07-20-11 --name morning
 .\dashsplat serve
