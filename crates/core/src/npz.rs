@@ -1,5 +1,5 @@
 //! NumPy .npy / .npz files, the exchange format with the Python inference workers.
-use crate::util::write_atomic;
+use crate::util::write_part;
 use anyhow::{bail, ensure, Context, Result};
 use half::f16;
 use std::{collections::BTreeMap, fs, io::{Cursor, Read, Write}, path::Path};
@@ -152,7 +152,7 @@ pub fn read_npy(p: &Path) -> Result<Array> {
 }
 
 pub fn write_npy(p: &Path, a: &Array) -> Result<()> {
-    write_atomic(p, &a.encode())
+    write_part(p, &a.encode())
 }
 
 /// An .npz archive held in memory.
@@ -196,7 +196,7 @@ impl Npz {
             z.start_file(format!("{k}.npy"), opt)?;
             z.write_all(&a.encode())?;
         }
-        write_atomic(p, z.finish()?.get_ref())
+        write_part(p, z.finish()?.get_ref())
     }
 }
 

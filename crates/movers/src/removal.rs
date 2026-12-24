@@ -381,7 +381,7 @@ fn camera(ws: &Space, c: usize, cam: &Camera, keep: &Keep, spans: &[[f64; 2]]) -
                 }
                 let any = out.data.iter().any(|v| *v > 0);
                 let png = if any { encode_png(&cv::resize_nearest(&dilate(&out, &Element::ellipse(5, 5)), cam.width, cam.height))? } else { blank.clone() };
-                write_atomic(&dir.join(format!("{n:06}.png")), &png)
+                write_part(&dir.join(format!("{n:06}.png")), &png)
             })?;
     }
     println!("movers: {}: {} masks to remove vehicles", cam.name, jobs.len());

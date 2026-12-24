@@ -1,5 +1,5 @@
 //! 8/16-bit and float images, JPEG and PNG files.
-use crate::util::write_atomic;
+use crate::util::write_part;
 use anyhow::{bail, Context, Result};
 use std::{fs, io::Cursor, path::Path};
 
@@ -172,7 +172,7 @@ pub fn encode_jpeg(m: &Img<u8>, quality: u8) -> Result<Vec<u8>> {
 }
 
 pub fn write_jpeg(p: &Path, m: &Img<u8>, quality: u8) -> Result<()> {
-    write_atomic(p, &encode_jpeg(m, quality)?)
+    write_part(p, &encode_jpeg(m, quality)?)
 }
 
 fn png_encode(w: usize, h: usize, c: usize, depth: png::BitDepth, data: &[u8]) -> Result<Vec<u8>> {
@@ -190,12 +190,12 @@ pub fn encode_png(m: &Img<u8>) -> Result<Vec<u8>> {
 }
 
 pub fn write_png(p: &Path, m: &Img<u8>) -> Result<()> {
-    write_atomic(p, &encode_png(m)?)
+    write_part(p, &encode_png(m)?)
 }
 
 pub fn write_png16(p: &Path, m: &Img<u16>) -> Result<()> {
     let b: Vec<u8> = m.data.iter().flat_map(|v| v.to_be_bytes()).collect();
-    write_atomic(p, &png_encode(m.w, m.h, m.c, png::BitDepth::Sixteen, &b)?)
+    write_part(p, &png_encode(m.w, m.h, m.c, png::BitDepth::Sixteen, &b)?)
 }
 
 /// Full-range planar 4:2:0 frame, handed to the encoder without a trip through RGB.

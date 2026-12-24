@@ -32,7 +32,7 @@ pub fn sky(ws: &Space) -> Result<()> {
         let edge = 88f64.to_radians().cos() as f32;
         let found = rows
             .par_iter()
-            .step_by(5)
+            .step_by(2)
             .map(|e| -> Result<Vec<(usize, [f64; 4])>> {
                 let p = ws.at(format!("masks/sky/{c}/{:06}.png", e.n));
                 let m = img::read_gray(&p)?;

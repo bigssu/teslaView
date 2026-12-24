@@ -13,6 +13,13 @@ network inference.
 * Replace what belongs to the author's car or drive (hard-coded times, scene names, Model 3 body measurements)
   with values derived from the data or from `ds_core::car` (Model Y).
 
+Where this port leaves the original on purpose, for speed:
+
+* Full-quality windows use the drive's keyframes (1.75 m apart, at most 0.3 s) with their masks, not their own at
+  0.5 m. Most readers of the depth take a map every 1.65 to 4.5 m anyway.
+* No keyframe is held back for measuring. The original dropped every eighth, and all depth computed with its help.
+* Files between stages are not forced to the disk one by one (`write_part`).
+
 ## Data contract
 
 Same relative paths, array names, types and JSON keys as the original where another stage or the viewer reads
@@ -29,7 +36,7 @@ right, y down, z forward; pixel centres (0.5, 0.5) (COLMAP). See `ds_core::geom`
 | calibration | `ds_calib::calibrate(ws, store)`: `store` is the car's rig between drives | calib/, run/calibration.py |
 | poses | `ds_poses::run(ws)` | poses/{tracks,wide,causal,offline} |
 | road | `ds_road::road(ws)` | stages.py `road`, road/{pairs,fit,poses,field} |
-| keyframes | `ds_perceive::keyframes(ws, step)` | depth/keyframes.py, 1.75 m preview, 0.5 m windows |
+| keyframes | `ds_perceive::keyframes(ws, step)`, `window(ws)` | depth/keyframes.py, 1.75 m; windows take the drive's |
 | masks | `ds_perceive::masks(ws, worker)` | masks/ |
 | photo | `ds_road::photo(ws)` | photo/{sample,fit,live_v2} |
 | ground | `ds_road::ground(ws)` | road/scene.py `live stitched`, GROUND_VERSION=2 |

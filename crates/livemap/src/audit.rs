@@ -13,9 +13,9 @@ use ds_core::{
 };
 use nalgebra::{Matrix2, SymmetricEigen, Vector2};
 use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
+use serde::{de::IgnoredAny, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     fs,
 };
 
@@ -99,11 +99,6 @@ impl Lens {
     }
 }
 
-#[derive(Deserialize)]
-struct DepthRecord {
-    window: Vec<usize>,
-}
-
 /// Judge every camera's depth, write the correction and `work/run/static-masks/dyn`: pixels that must not seed
 /// static geometry (moving, or depth outside the audited ranges and angles).
 pub fn audit(ws: &Space) -> Result<()> {
@@ -116,10 +111,8 @@ pub fn audit(ws: &Space) -> Result<()> {
     for (ci, &c) in CAMS.iter().enumerate() {
         let rows = keys.get(c).with_context(|| format!("depth/keyframes.json has no camera {c}"))?;
         let lat = Lattice::new(&rig[c]);
-        let index: BTreeMap<String, DepthRecord> = read_json(&ws.at(format!("depth/{c}/index.json")))?;
-        let held: HashSet<usize> = rows.iter().skip(7).step_by(8).map(|e| e.n).collect();
-        let train = |e: &&Keyframe| !held.contains(&e.n) && index.get(&e.n.to_string()).is_some_and(|r| !r.window.iter().any(|n| held.contains(n)));
-        let train: Vec<&Keyframe> = rows.iter().filter(train).collect();
+        let index: BTreeMap<String, IgnoredAny> = read_json(&ws.at(format!("depth/{c}/index.json")))?;
+        let train: Vec<&Keyframe> = rows.iter().filter(|e| index.contains_key(&e.n.to_string())).collect();
         let mine: Vec<&Seen> = seen.iter().filter(|s| s.cam == ci).collect();
         let found = train.par_iter().map(|e| collect(ws, &rig[c], &tr, &lat, e, &mine)).collect::<Result<Vec<_>>>()?;
         let (mut points, mut road) = (vec![], vec![]);

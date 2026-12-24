@@ -226,7 +226,7 @@ pub fn masks(ws: &Space, worker: &mut Worker) -> Result<()> {
             write_png16(&path(ws, "dyn", CAMS[j.cam], j.n), ids)
         })?;
         // The record marks a frame as done; in order, so a restart finds the previous keyframe's tracks.
-        batch.iter().zip(&records).try_for_each(|(j, (_, record))| write_atomic(&record_path(ws, CAMS[j.cam], j.n), record))
+        batch.iter().zip(&records).try_for_each(|(j, (_, record))| write_part(&record_path(ws, CAMS[j.cam], j.n), record))
     })?;
     for (cam, k) in CAMS.iter().flat_map(|cam| keys[*cam].iter().map(move |k| (cam, k))) {
         for p in ["sky", "road", "sem", "dyn"].map(|kind| path(ws, kind, cam, k.n)).into_iter().chain([record_path(ws, cam, k.n)]) {

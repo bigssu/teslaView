@@ -537,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "dashsplat"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -699,7 +699,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "ds-ai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ds-core",
@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "ds-atlas"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ds-core",
@@ -721,7 +721,7 @@ dependencies = [
 
 [[package]]
 name = "ds-calib"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ds-core",
@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "ds-chase"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ds-ai",
@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "ds-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "half",
@@ -764,7 +764,7 @@ dependencies = [
 
 [[package]]
 name = "ds-features"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ds-core",
@@ -774,7 +774,7 @@ dependencies = [
 
 [[package]]
 name = "ds-ingest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ds-core",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "ds-livemap"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ds-core",
@@ -795,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "ds-movers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ds-ai",
@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "ds-perceive"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ds-ai",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "ds-poses"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ds-core",
@@ -833,7 +833,7 @@ dependencies = [
 
 [[package]]
 name = "ds-road"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ds-core",
@@ -846,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "ds-solve"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "rayon",
@@ -854,7 +854,7 @@ dependencies = [
 
 [[package]]
 name = "ds-stitch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "ds-synth"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",

@@ -2,7 +2,7 @@
 //! the name of the release to show. Switching that file replaces a scene in one step, also while
 //! the viewer has the old one open.
 use anyhow::{Context, Result};
-use ds_core::util::{read_json, write_atomic, write_json};
+use ds_core::util::{self, read_json, write_atomic, write_json};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -19,7 +19,7 @@ pub fn link(src: &Path, dst: &Path) -> Result<()> {
         }
         return Ok(());
     }
-    fs::hard_link(src, dst).or_else(|_| fs::copy(src, dst).map(drop)).with_context(|| format!("copy {}", src.display()))
+    util::link(src, dst)
 }
 
 /// Delete a folder made by an earlier run.

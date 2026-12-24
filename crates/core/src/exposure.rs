@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 /// Grid of the depth maps and masks.
 pub const LW: usize = 724;
@@ -19,9 +19,7 @@ pub const LH: usize = 469;
 pub struct Exposure {
     #[serde(flatten)]
     pub key: Keyframe,
-    /// Kept out of every fit, with all depth predicted from a window that contains it.
-    pub hold: bool,
-    /// `depth/<cam>/<n>.npy` exists, is pose-conditioned and saw no held exposure.
+    /// `depth/<cam>/<n>.npy` exists and is pose-conditioned.
     pub depth: bool,
 }
 
@@ -29,24 +27,21 @@ pub struct Exposure {
 #[serde(default)]
 struct DepthRecord {
     posed: bool,
-    window: Vec<usize>,
 }
 
-/// Keyframes with `a <= t_key <= b` by camera (`CAMS` order); every eighth one is held.
+/// Keyframes with `a <= t_key <= b` by camera (`CAMS` order). The original kept every eighth one, and all depth made
+/// with its help, out of the scene to measure itself; here every photograph serves the result.
 pub fn schedule(ws: &Space, [a, b]: [f64; 2]) -> Result<[Vec<Exposure>; 6]> {
     let mut keys = Keyframes::load(ws)?;
     let mut out: [Vec<Exposure>; 6] = Default::default();
     for (c, out) in CAMS.iter().zip(&mut out) {
         let mut ee = keys.frames.remove(*c).with_context(|| format!("depth/keyframes.json has no camera {c}"))?;
         ee.retain(|e| a <= e.t_key && e.t_key <= b);
-        let held: HashSet<usize> = ee.iter().skip(7).step_by(8).map(|e| e.n).collect();
         let p = ws.at(format!("depth/{c}/index.json"));
         let index: BTreeMap<String, DepthRecord> = if p.is_file() { read_json(&p)? } else { Default::default() };
         out.extend(ee.into_iter().map(|key| {
-            let hold = held.contains(&key.n);
-            let good = |r: &DepthRecord| r.posed && !r.window.is_empty() && !r.window.iter().any(|n| held.contains(n));
-            let depth = !hold && index.get(&key.n.to_string()).is_some_and(good) && ws.at(format!("depth/{c}/{:06}.npy", key.n)).is_file();
-            Exposure { key, hold, depth }
+            let depth = index.get(&key.n.to_string()).is_some_and(|r| r.posed) && ws.at(format!("depth/{c}/{:06}.npy", key.n)).is_file();
+            Exposure { key, depth }
         }));
     }
     Ok(out)

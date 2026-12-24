@@ -38,8 +38,13 @@ fn remove_stale(ws: &Space, rig: &Rig, dir: &str, parts: &[&str], inputs: &[&str
     write_atomic(&mark, now.as_bytes())
 }
 
-/// Front frames at least `step` metres of travel apart within the moving intervals, and the frame of every
-/// other camera nearest in time to each. Writes `depth/keyframes.json`.
+/// Longest time between keyframes of a car that drives at all: the removal of vehicles carries a mask over at most
+/// 0.34 s. `CREEP` is the least travel worth another keyframe.
+const PACE: f64 = 0.3;
+const CREEP: f64 = 0.5;
+
+/// Front frames at least `step` metres of travel apart within the moving intervals (less in slow traffic, see `PACE`),
+/// and the frame of every other camera nearest in time to each. Writes `depth/keyframes.json`.
 pub fn keyframes(ws: &Space, step: f64) -> Result<()> {
     let (moving, tl) = (Windows::load(ws)?.moving, Timeline::load(ws)?);
     let front = Frames::load(ws, "front")?;
@@ -47,11 +52,11 @@ pub fn keyframes(ws: &Space, step: f64) -> Result<()> {
     for [a, b] in moving {
         // The first poses are released 0.65 s after the first telemetry sample.
         let a = a.max(tl.t[0] + 0.65);
-        let mut last = keys.iter().rev().find(|k| k.t < a).map(|k| k.odo);
+        let mut last = keys.iter().rev().find(|k| k.t < a).map(|k| (k.odo, k.t));
         for f in front.0.iter().filter(|f| f.t >= a && f.t <= b) {
             let odo = tl.odo_at(f.t);
-            if last.is_none_or(|l| odo - l >= step) {
-                last = Some(odo);
+            if last.is_none_or(|(o, t)| odo - o >= step || f.t - t >= PACE && odo - o >= CREEP) {
+                last = Some((odo, f.t));
                 keys.push(Keyframe { n: f.n, t: f.t, t_key: f.t, odo: round(odo, 3) });
             }
         }
@@ -73,6 +78,33 @@ pub fn keyframes(ws: &Space, step: f64) -> Result<()> {
         out.frames.insert(cam.into(), rows);
     }
     write_json_pretty(&ws.at("depth/keyframes.json"), &out)
+}
+
+/// Keyframes of a full-quality window: those of the whole drive within its moving intervals, so that their masks
+/// (hard links to the drive's) serve again. What a mask knows of the past, the track ids, stays right.
+pub fn window(ws: &Space) -> Result<()> {
+    let base = Space::new(ws.base.as_ref().context("not the workspace of a window")?);
+    let moving = Windows::load(ws)?.moving;
+    let mut keys = Keyframes::load(&base)?;
+    for (cam, rows) in &mut keys.frames {
+        rows.retain(|k| moving.iter().any(|[a, b]| (*a..=*b).contains(&k.t_key)));
+        ensure!(!rows.is_empty(), "the window has no keyframe of {cam}");
+    }
+    write_json_pretty(&ws.at("depth/keyframes.json"), &keys)?;
+    if ws.at("masks").exists() {
+        fs::remove_dir_all(ws.at("masks")).context("clear the window's masks")?;
+    }
+    for (cam, k) in keys.frames.iter().flat_map(|(cam, rows)| rows.iter().map(move |k| (cam, k))) {
+        for (kind, ext) in [("sky", "png"), ("road", "png"), ("sem", "png"), ("dyn", "png"), ("dyn", "json")] {
+            let name = format!("masks/{kind}/{cam}/{:06}.{ext}", k.n);
+            let to = ws.at(&name);
+            fs::create_dir_all(to.parent().unwrap())?;
+            link(&base.at(&name), &to)?;
+        }
+    }
+    // What the window's depth depends on, as for masks made here.
+    fs::copy(base.at("masks/inputs"), ws.at("masks/inputs")).context("the drive has no finished masks")?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -98,7 +130,27 @@ mod tests {
         }
         keyframes(&ws, 1.75)?;
         let k = Keyframes::load(&ws)?;
+        // A window takes its share of them, with the masks.
+        write_atomic(&ws.at("masks/inputs"), b"x")?;
+        for (cam, e) in k.frames.iter().flat_map(|(c, v)| v.iter().map(move |e| (c, e))) {
+            for f in ["sky/{}.png", "road/{}.png", "sem/{}.png", "dyn/{}.png", "dyn/{}.json"] {
+                write_atomic(&ws.at(format!("masks/{}", f.replace("/{}", &format!("/{cam}/{:06}", e.n)))), b"mask")?;
+            }
+        }
+        let part = Space { root: dir.join("w000"), base: Some(dir.clone()) };
+        write_json(&part.at("inventory.json"), &Windows { moving: vec![[1., 2.]], windows: vec![[1., 2.]], window: [1., 2.] })?;
+        window(&part)?;
+        window(&part)?;
+        let own = Keyframes::load(&part)?;
+        assert_eq!(own.frames["back"].iter().map(|f| f.n).collect::<Vec<_>>(), [21, 25, 29, 33, 37]);
+        assert!(part.at("masks/dyn/back/000021.json").exists() && !part.at("masks/dyn/back/000017.json").exists());
+        // Slow traffic: 1 m/s would leave seconds between keyframes.
+        let slow: Vec<f64> = t.iter().map(|t| t * 1.).collect();
+        Npz::default().with("t", &n, &t).with("x", &n, &slow).with("y", &n, &zero).with("yaw", &n, &zero).with("speed", &n, &speed).save(&ws.at("data/drive/timeline.npz"))?;
+        keyframes(&ws, 1.75)?;
+        let k_slow = Keyframes::load(&ws)?;
         fs::remove_dir_all(&dir)?;
+        assert_eq!(k_slow.frames["front"].iter().map(|f| f.n).collect::<Vec<_>>(), [13, 23, 33, 60, 70, 80]);
         let n = |cam: &str| k.frames[cam].iter().map(|f| f.n).collect::<Vec<_>>();
         // From 0.65 s, half a metre per frame, so every fourth frame.
         assert_eq!(n("front"), [13, 17, 21, 25, 29, 33, 37, 60, 64, 68, 72, 76, 80]);

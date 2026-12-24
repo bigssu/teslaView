@@ -1,5 +1,5 @@
 //! Time-stamped Gaussian tiles: 24 little-endian floats per splat.
-use crate::util::write_atomic;
+use crate::util::write_part;
 use anyhow::{ensure, Context, Result};
 use std::{fs, path::Path};
 
@@ -31,5 +31,5 @@ pub fn write(p: &Path, v: &[Splat]) -> Result<()> {
     let mut b = header(v.len()).into_bytes();
     b.reserve(v.len() * 96);
     v.iter().flatten().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
-    write_atomic(p, &b)
+    write_part(p, &b)
 }

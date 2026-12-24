@@ -13,7 +13,6 @@ use canvas::Canvas;
 use ds_core::{
     cv::*,
     drive::{frame_path, Frames, Space, Windows},
-    exposure,
     geom::*,
     img::{read_ids, read_rgb, write_png, Gray, Img, ImgF, Rgb},
     kd::KdTree,
@@ -181,9 +180,8 @@ pub fn observed_atlas(dir: &Path) -> Result<()> {
     write_json(&p, &m)
 }
 
-/// The best frame of every 1.5 m (front) or 3.5 m of road, never a held-out one.
+/// The best frame of every 1.5 m (front) or 3.5 m of road.
 fn choose(d: &Drive, inv: &Windows) -> Result<Vec<Shot>> {
-    let exposures = exposure::schedule(d.ws, inv.window)?;
     let tables: Vec<Frames> = CAMS.iter().map(|c| Frames::load(d.ws, c)).collect::<Result<_>>()?;
     let mut masked: Vec<HashSet<usize>> = vec![];
     for c in CAMS {
@@ -195,11 +193,10 @@ fn choose(d: &Drive, inv: &Windows) -> Result<Vec<Shot>> {
     let mut seen = HashSet::new();
     for [t0, t1] in &inv.moving {
         for cam in ORDER {
-            let held: HashSet<usize> = exposures[cam].iter().filter(|e| e.hold).map(|e| e.key.n).collect();
             let step = if cam == 0 { 1.5 } else { 3.5 };
             let mut best: BTreeMap<usize, (f64, &ds_core::drive::Frame)> = BTreeMap::new();
             for f in &tables[cam].0 {
-                if !(*t0 <= f.t && f.t <= *t1) || held.contains(&f.n) || f.n % 29 == 7 {
+                if !(*t0 <= f.t && f.t <= *t1) || f.n % 29 == 7 {
                     continue;
                 }
                 let s = interp(f.t, &d.tr.t, &d.arc) / step;

@@ -8,6 +8,7 @@ use std::{
     io::{BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    time::{Duration, Instant},
 };
 
 pub struct Request {
@@ -82,10 +83,15 @@ impl Worker {
     /// `done` receives (index, response) in order.
     pub fn stream(&mut self, requests: impl Iterator<Item = Result<Request>> + Send, mut done: impl FnMut(usize, Response) -> Result<()>) -> Result<()> {
         let (tx, rx) = std::sync::mpsc::channel();
+        let (begun, mut first, mut waited, mut used) = (Instant::now(), Duration::ZERO, Duration::ZERO, Duration::ZERO);
         let (input, output) = (self.input.as_mut().unwrap(), &mut self.output);
         std::thread::scope(|s| {
-            let writer = s.spawn(move || -> Result<()> {
-                for r in requests {
+            let writer = s.spawn(move || -> Result<Duration> {
+                let (mut requests, mut prepared) = (requests, Duration::ZERO);
+                loop {
+                    let t = Instant::now();
+                    let Some(r) = requests.next() else { break };
+                    prepared += t.elapsed();
                     let r = r?;
                     // Announce first: the reader must drain replies while a large request is written.
                     if tx.send(()).is_err() {
@@ -93,12 +99,17 @@ impl Worker {
                     }
                     send(input, &r)?;
                 }
-                Ok(())
+                Ok(prepared)
             });
             let mut i = 0;
             let mut result = Ok(());
             while rx.recv().is_ok() {
-                result = receive(output).and_then(|r| done(i, r));
+                let t = Instant::now();
+                let r = receive(output);
+                *(if i == 0 { &mut first } else { &mut waited }) += t.elapsed();
+                let t = Instant::now();
+                result = r.and_then(|r| done(i, r));
+                used += t.elapsed();
                 if result.is_err() {
                     break;
                 }
@@ -109,8 +120,14 @@ impl Worker {
                 // The writer may be blocked on a full pipe.
                 let _ = self.child.kill();
             }
-            let wrote = writer.join().unwrap();
-            result.and(wrote)
+            let prepared = writer.join().unwrap();
+            result?;
+            // Preparing runs beside the rest. Where the network is the slowest part, the wait for it is nearly all.
+            println!(
+                "network: {i} requests in {:.1} s: first answer {:.1} s, waiting for others {:.1} s, using answers {:.1} s; beside it, preparing {:.1} s",
+                begun.elapsed().as_secs_f64(), first.as_secs_f64(), waited.as_secs_f64(), used.as_secs_f64(), prepared?.as_secs_f64()
+            );
+            Ok(())
         })
     }
 }

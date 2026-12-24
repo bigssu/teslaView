@@ -8,16 +8,33 @@ pub fn read_json<T: DeserializeOwned>(p: &Path) -> Result<T> {
     serde_json::from_slice(&s).with_context(|| format!("parse {}", p.display()))
 }
 
-/// Write through a temporary file so readers never see a partial file.
+/// Write through a temporary file so readers never see a partial file, and wait until it is on the disk.
 pub fn write_atomic(p: &Path, data: &[u8]) -> Result<()> {
+    replace(p, data, true)
+}
+
+/// The same without waiting for the disk, for the thousands of files between stages. A power failure can lose them
+/// although `state.json` calls their stage done; `--from` makes them again.
+pub fn write_part(p: &Path, data: &[u8]) -> Result<()> {
+    replace(p, data, false)
+}
+
+fn replace(p: &Path, data: &[u8], wait: bool) -> Result<()> {
     let dir = p.parent().context("path has no parent")?;
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(".{}-{}.tmp", p.file_name().unwrap().to_string_lossy(), std::process::id()));
     let mut f = fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
     f.write_all(data)?;
-    f.sync_all()?;
+    if wait {
+        f.sync_all()?;
+    }
     drop(f);
     fs::rename(&tmp, p).with_context(|| format!("replace {}", p.display()))
+}
+
+/// Hard link where the file system allows, else a copy. The original must only ever be replaced, not changed in place.
+pub fn link(src: &Path, dst: &Path) -> Result<()> {
+    fs::hard_link(src, dst).or_else(|_| fs::copy(src, dst).map(drop)).with_context(|| format!("copy {}", src.display()))
 }
 
 pub fn write_json<T: Serialize + ?Sized>(p: &Path, v: &T) -> Result<()> {

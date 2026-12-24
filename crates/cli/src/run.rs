@@ -339,10 +339,8 @@ fn reconstruct(r: &mut Runner, ws: &Space, label: &str, moving: &[[f64; 2]], pre
     let hull = [moving[0][0], moving[moving.len() - 1][1]];
     let mut key = r.step(&format!("{label}/production"), (preview, bits(moving)), |h| {
         write_json(&ws.at("inventory.json"), &Windows { moving: moving.to_vec(), windows: vec![hull], window: hull })?;
-        ds_perceive::keyframes(ws, 0.5)?;
-        let mut worker = Worker::start(h)?;
-        ds_perceive::masks(ws, &mut worker)?;
-        ds_perceive::depth(ws, &mut worker)
+        ds_perceive::window(ws)?;
+        ds_perceive::depth(ws, &mut Worker::start(h)?)
     })?;
     key = r.step(&format!("{label}/removal"), key, |h| {
         ds_movers::track(ws, &mut Worker::start(h)?)?;

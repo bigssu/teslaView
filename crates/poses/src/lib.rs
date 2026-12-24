@@ -19,6 +19,13 @@ pub fn cameras(rig: &Rig) -> Result<Vec<&Camera>> {
     CAMS.iter().map(|n| rig.get(n).with_context(|| format!("rig has no camera {n}"))).collect()
 }
 
+fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
+    let t = std::time::Instant::now();
+    let out = f();
+    println!("time: {what} {:.1} s", t.elapsed().as_secs_f64());
+    out
+}
+
 /// Write `poses/ego.npz` (whole-drive fit), `poses/ego_causal.npz` (past frames only), and the
 /// observations and landmarks the road and depth stages reuse. `poses/*_v1.npz` keep this stage's version.
 pub fn run(ws: &Space) -> Result<()> {
@@ -27,10 +34,10 @@ pub fn run(ws: &Space) -> Result<()> {
     let inp = motion::Inputs::load(ws)?;
     let s = tracks::schedule(ws, &inp)?;
     println!("{} instants to track", s.ix.len());
-    let (lk, cross) = rayon::join(|| tracks::run(ws, &cams, &s), || wide::run(ws, &cams, &inp, &s));
+    let (lk, cross) = rayon::join(|| timed("tracks", || tracks::run(ws, &cams, &s)), || timed("links across cameras", || wide::run(ws, &cams, &inp, &s)));
     let (lk, cross) = (lk?, cross?);
-    let corr = causal::run(ws, &cams, &inp, &s, &lk)?;
-    offline::run(ws, &cams, &inp, &s, &lk, cross, corr)?;
+    let corr = timed("causal", || causal::run(ws, &cams, &inp, &s, &lk))?;
+    timed("bundle", || offline::run(ws, &cams, &inp, &s, &lk, cross, corr))?;
     // The road stage starts from these and replaces the others.
     for n in ["ego", "ego_causal"] {
         std::fs::copy(ws.at(format!("poses/{n}.npz")), ws.at(format!("poses/{n}_v1.npz")))?;

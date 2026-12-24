@@ -101,7 +101,7 @@ impl<'a> Window<'a> {
         let cams = CAMS.iter().map(|c| rig.get(c).cloned().with_context(|| format!("calib/rig.json has no camera {c}"))).collect::<Result<Vec<_>>>()?;
         let traj = Trajectory::load(&ws.at("poses/ego.npz"))?;
         let exposures = schedule(ws, span)?;
-        let segmented = std::array::from_fn(|c| spaced(exposures[c].iter().filter(|e| !e.hold), 7.5).map(|e| e.key.n).collect());
+        let segmented = std::array::from_fn(|c| spaced(exposures[c].iter(), 7.5).map(|e| e.key.n).collect());
         let steps = ((span[1] + 0.01 - span[0]) / 0.1).ceil() as usize;
         let route = KdTree::new((0..steps).map(|i| traj.world_ego(span[0] + 0.1 * i as f64).p).map(|p| [p.x, p.y]).collect());
         let mut map: SceneMap = read_json(&ws.at(format!("{GROUND}/map.json")))?;
@@ -136,7 +136,7 @@ impl<'a> Window<'a> {
 
     /// Fitted exposures with depth, at least `spacing` metres of travel apart.
     pub fn frames(&self, c: usize, spacing: f64) -> impl Iterator<Item = &Exposure> {
-        spaced(self.exposures[c].iter().filter(|e| !e.hold && e.depth), spacing)
+        spaced(self.exposures[c].iter().filter(|e| e.depth), spacing)
     }
 
     /// Fitted exposures with a semantic map, at least `spacing` metres apart.

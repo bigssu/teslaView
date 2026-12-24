@@ -69,7 +69,7 @@ struct Front<'a> {
     rays: Vec<V3>,
     /// Time, frame number, pose of the middle row and distance travelled of every photograph.
     shots: Vec<(f64, usize, Pose, f64)>,
-    /// Photographs that may be shown: not held, with a removal mask.
+    /// Photographs that may be shown: those with a removal mask.
     usable: Vec<usize>,
     keys: Vec<Exposure>,
 }
@@ -81,7 +81,6 @@ pub fn teacher(ws: &Space) -> Result<()> {
     ground(ws, &tr, a, b)?;
 
     let [front, ..] = schedule(ws, [a, b])?;
-    let held: Vec<usize> = front.iter().filter(|e| e.hold).map(|e| e.key.n).collect();
     let mut keys: Vec<Exposure> = front.into_iter().filter(|e| e.depth).collect();
     keys.sort_by(|a, b| a.key.t.total_cmp(&b.key.t));
     ensure!(keys.len() >= 2, "window {a}-{b} s: fewer than two independent front depth exposures");
@@ -102,7 +101,7 @@ pub fn teacher(ws: &Space) -> Result<()> {
         .map(|f| (f.t, f.n, tr.world_cam(cam, f.t, None), interp(f.t, &drive.t, &odo)))
         .collect();
     let usable: Vec<usize> = (0..shots.len())
-        .filter(|&i| shots[i].0 >= keys[0].key.t && !held.contains(&shots[i].1) && ws.at(removal(shots[i].1)).is_file())
+        .filter(|&i| shots[i].0 >= keys[0].key.t && ws.at(removal(shots[i].1)).is_file())
         .collect();
     let grid = |i: usize| V2::new(((i % SW) as f64 + 0.5) * cam.width as f64 / SW as f64, ((i / SW) as f64 + 0.5) * cam.height as f64 / SH as f64);
     let front = Front {
@@ -361,7 +360,7 @@ mod tests {
 
     #[test]
     fn chase_interval_is_the_longest_moving_stretch_with_depth() {
-        let key = |t: f64| Exposure { key: Keyframe { n: 0, t, t_key: t, odo: 0. }, hold: false, depth: true };
+        let key = |t: f64| Exposure { key: Keyframe { n: 0, t, t_key: t, odo: 0. }, depth: true };
         let keys = [key(3.), key(10.4), key(11.)];
         assert_eq!(interval(&[[0., 4.], [10., 30.]], [2., 24.5], &keys).unwrap(), (12., 24.));
         assert!(interval(&[[0., 4.]], [2., 24.], &keys[1..]).is_err());

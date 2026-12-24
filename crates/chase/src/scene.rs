@@ -104,7 +104,7 @@ impl Scene {
         let mut out = vec![Tally::default(); self.objects.len()];
         for cam in ["front", "left_pillar", "right_pillar"] {
             let lens = &rig[cam];
-            for e in keys.frames.get(cam).into_iter().flatten().step_by(3).filter(|e| a - 10. <= e.t && e.t <= b + 10.) {
+            for e in keys.frames.get(cam).into_iter().flatten().filter(|e| a - 10. <= e.t && e.t <= b + 10.) {
                 let mask = |kind: &str| ws.at(format!("masks/{kind}/{cam}/{:06}.png", e.n));
                 let (sky, dynamic) = (mask("sky"), mask("dyn"));
                 if !sky.exists() || !dynamic.exists() {
